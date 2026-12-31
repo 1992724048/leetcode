@@ -72,7 +72,7 @@ public:
 
         std::size_t capacity = kMinHashCapacity;
         while (capacity < count * kCapacityFactor) {
-            capacity <<= 1;
+            capacity <<= 1U;
         }
         const std::size_t mask = capacity - 1;
         const unsigned shift = 32U - static_cast<unsigned>(std::countr_zero(capacity));
