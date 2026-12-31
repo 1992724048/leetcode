@@ -1,31 +1,42 @@
 #include <algorithm>
-#include <vector>
+#include <array>
+#include <cstddef>
 
 class MinStack {
 public:
     MinStack() = default;
 
     void push(int value) {
-        values_.push_back(value);
-
-        const int current_min = minimums_.empty() ? value : std::min(value, minimums_.back());
-        minimums_.push_back(current_min);
+        const int current_min = size_ == 0 ? value : std::min(value, slot(size_ - 1).min);
+        slot(size_) = Entry{.value = value, .min = current_min};
+        ++size_;
     }
 
     void pop() {
-        values_.pop_back();
-        minimums_.pop_back();
+        --size_;
     }
 
     auto top() -> int {
-        return values_.back();
+        return slot(size_ - 1).value;
     }
 
     auto getMin() -> int {
-        return minimums_.back();
+        return slot(size_ - 1).min;
     }
 
 private:
-    std::vector<int> values_;
-    std::vector<int> minimums_;
+    struct Entry {
+        int value;
+        int min;
+    };
+
+    // 题目约束最多 3 * 10^4 次调用，push 次数不超过该上限
+    static constexpr std::size_t max_entries = 30000;
+
+    auto slot(const std::ptrdiff_t index) -> Entry& {
+        return *(entries_.begin() + index);
+    }
+
+    std::array<Entry, max_entries> entries_;
+    std::ptrdiff_t size_ = 0;
 };
