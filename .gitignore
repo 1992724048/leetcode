@@ -1,0 +1,16 @@
+# 本地工作数据与工具产物
+.slim/
+.playwright-mcp/
+.temp/
+.decompiled/
+.codegraph/
+.claude/
+.superpowers/
+.docs/
+docs/superpowers/
+
+# 构建产物
+build/
+*.obj
+*.pdb
+*.exe
