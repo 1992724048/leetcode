@@ -1,7 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
-#include <queue>
+#include <cstdint>
 #include <vector>
 
 namespace {
@@ -16,51 +16,77 @@ struct Tree {
     Position position;
 };
 
-auto shortest_path(const std::vector<std::vector<int>>& forest, const Position start, const Position goal) -> int {  // NOLINT(bugprone-easily-swappable-parameters): the path distance is symmetric, endpoints are start and goal
-    const int rows = static_cast<int>(forest.size());
-    const int cols = static_cast<int>(forest.front().size());
-    const std::size_t cell_count = static_cast<std::size_t>(rows) * static_cast<std::size_t>(cols);
-    const auto width = static_cast<std::size_t>(cols);
-    const auto start_index = (static_cast<std::size_t>(start.row) * width) + static_cast<std::size_t>(start.col);
-    const auto goal_index = (static_cast<std::size_t>(goal.row) * width) + static_cast<std::size_t>(goal.col);
-    std::vector<int> distance(cell_count, -1);
-    std::queue<std::size_t> pending;
-    distance[start_index] = 0;
-    pending.push(start_index);
+class PathFinder {
+public:
+    explicit PathFinder(const std::vector<std::vector<int>>& forest)
+        : rows_(static_cast<int>(forest.size())),
+          width_(static_cast<int>(forest.front().size()) + 2) {
+        const std::size_t padded_size = static_cast<std::size_t>(width_) * static_cast<std::size_t>(rows_ + 2);
+        state_.assign(padded_size, kBlocked);
+        queue_.resize(static_cast<std::size_t>(rows_) * static_cast<std::size_t>(width_ - 2));
 
-    constexpr std::array<int, 4> row_delta{-1, 1, 0, 0};
-    constexpr std::array<int, 4> col_delta{0, 0, -1, 1};
-    while (!pending.empty()) {
-        const std::size_t current = pending.front();
-        pending.pop();
-        if (current == goal_index) {
-            return distance[current];
-        }
-
-        const int row = static_cast<int>(current) / cols;
-        const int col = static_cast<int>(current) % cols;
-        for (std::size_t direction = 0; direction < row_delta.size(); ++direction) {
-            const int next_row = row + row_delta.at(direction);
-            const int next_col = col + col_delta.at(direction);
-            if (next_row < 0 || next_row >= rows || next_col < 0 || next_col >= cols) {
-                continue;
+        for (int row = 0; row < rows_; ++row) {
+            const std::vector<int>& source_row = forest[static_cast<std::size_t>(row)];
+            const int cols = static_cast<int>(source_row.size());
+            for (int col = 0; col < cols; ++col) {
+                if (source_row[static_cast<std::size_t>(col)] != 0) {
+                    state_[padded_index(row + 1, col + 1)] = 0;
+                }
             }
-            if (forest[static_cast<std::size_t>(next_row)][static_cast<std::size_t>(next_col)] == 0) {
-                continue;
-            }
-
-            const auto next_index = (static_cast<std::size_t>(next_row) * width) + static_cast<std::size_t>(next_col);
-            if (distance[next_index] != -1) {
-                continue;
-            }
-
-            distance[next_index] = distance[current] + 1;
-            pending.push(next_index);
         }
     }
 
-    return -1;
-}
+    auto shortest_distance(const Position start, const Position goal) -> int {
+        if (start.row == goal.row && start.col == goal.col) {
+            return 0;
+        }
+
+        const std::array<int, 4> neighbor_offsets{-width_, width_, -1, 1};
+        const int start_index = padded_index(start.row + 1, start.col + 1);
+        const int goal_index = padded_index(goal.row + 1, goal.col + 1);
+        ++stamp_;
+
+        std::size_t head = 0;
+        std::size_t tail = 0;
+        queue_[tail++] = static_cast<std::uint16_t>(start_index);
+        state_[start_index] = std::max(state_[start_index], stamp_);
+        int steps = 0;
+
+        while (head < tail) {
+            ++steps;
+            const std::size_t level_end = tail;
+            while (head < level_end) {
+                const int current = queue_[head++];
+                for (const int offset : neighbor_offsets) {
+                    const int next = current + offset;
+                    if (state_[next] >= stamp_) {
+                        continue;
+                    }
+                    if (next == goal_index) {
+                        return steps;
+                    }
+                    state_[next] = stamp_;
+                    queue_[tail++] = static_cast<std::uint16_t>(next);
+                }
+            }
+        }
+
+        return -1;
+    }
+
+private:
+    [[nodiscard]] auto padded_index(const int row, const int col) const -> int {
+        return (row * width_) + col;
+    }
+
+    static constexpr std::uint32_t kBlocked = 0xFFFFFFFFU;
+
+    int rows_;
+    int width_;
+    std::uint32_t stamp_ = 0;
+    std::vector<std::uint32_t> state_;
+    std::vector<std::uint16_t> queue_;
+};
 
 }  // namespace
 
@@ -80,10 +106,11 @@ public:
             return first.height < second.height;
         });
 
+        PathFinder finder(forest);
         Position current{.row = 0, .col = 0};
         int total_steps = 0;
         for (const Tree& tree : trees) {
-            const int steps = shortest_path(forest, current, tree.position);
+            const int steps = finder.shortest_distance(current, tree.position);
             if (steps < 0) {
                 return -1;
             }
