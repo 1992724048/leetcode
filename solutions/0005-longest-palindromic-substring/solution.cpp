@@ -27,7 +27,7 @@ auto expand_around_center(const std::string& text, const std::size_t center_left
 
 class Solution {
 public:
-    std::string longestPalindrome(std::string text) {  // NOLINT(readability-convert-member-functions-to-static): LeetCode template requires a non-static member function
+    auto longestPalindrome(std::string text) -> std::string {  // NOLINT(readability-convert-member-functions-to-static,performance-unnecessary-value-param): LeetCode template requires a non-static member function with a by-value parameter
         std::size_t best_start = 0;
         std::size_t best_length = 1;
 

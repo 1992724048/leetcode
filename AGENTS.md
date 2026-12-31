@@ -25,6 +25,7 @@ leetcode.cn 全站题目的 C++ 批量作答工程：保存全站题目清单数
 cl /nologo /std:c++20 /EHsc /W4 /WX /utf-8 /c solutions/<dir>/solution.cpp /Fo:.temp\out.obj
 ```
 
+- 链表类题本地编译需用 `/FI <绝对路径>\.temp\list_node_prelude.hpp` 预置 `ListNode` 定义（`/FI` 传相对路径会按源文件目录解析报 `C1083`，须用绝对路径；该 prelude 是 `.temp\` 本地文件，不入库）
 - Clean：删除 `.temp\` 内编译产物
 
 ## Test

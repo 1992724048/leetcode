@@ -1,10 +1,12 @@
 class Solution {
 public:
-    ListNode* addTwoNumbers(ListNode* l1, ListNode* l2) {  // NOLINT(readability-convert-member-functions-to-static): LeetCode template requires a non-static member function
+    auto addTwoNumbers(ListNode* list1, ListNode* list2) -> ListNode* {  // NOLINT(readability-convert-member-functions-to-static): LeetCode template requires a non-static member function
+        constexpr int decimal_base = 10;
+
         ListNode dummy_head;
         ListNode* tail = &dummy_head;
-        const ListNode* cursor1 = l1;
-        const ListNode* cursor2 = l2;
+        const ListNode* cursor1 = list1;
+        const ListNode* cursor2 = list2;
         int carry = 0;
 
         while (cursor1 != nullptr || cursor2 != nullptr || carry != 0) {
@@ -18,8 +20,8 @@ public:
                 cursor2 = cursor2->next;
             }
 
-            const int digit = digit_sum % 10;
-            carry = digit_sum / 10;
+            const int digit = digit_sum % decimal_base;
+            carry = digit_sum / decimal_base;
 
             tail->next = new ListNode(digit);
             tail = tail->next;

@@ -5,8 +5,9 @@
 
 class Solution {
 public:
-    int lengthOfLongestSubstring(std::string text) {  // NOLINT(readability-convert-member-functions-to-static): LeetCode template requires a non-static member function
-        std::array<int, 256> last_seen;
+    auto lengthOfLongestSubstring(std::string text) -> int {  // NOLINT(readability-convert-member-functions-to-static): LeetCode template requires a non-static member function
+        constexpr std::size_t symbol_table_size = 256;
+        std::array<int, symbol_table_size> last_seen{};
         last_seen.fill(-1);
 
         int left = 0;
@@ -15,11 +16,11 @@ public:
 
         for (int right = 0; right < length; ++right) {
             const auto symbol = static_cast<unsigned char>(text[static_cast<std::size_t>(right)]);
-            if (last_seen[symbol] >= left) {
-                left = last_seen[symbol] + 1;
+            if (last_seen.at(symbol) >= left) {
+                left = last_seen.at(symbol) + 1;
             }
 
-            last_seen[symbol] = right;
+            last_seen.at(symbol) = right;
             longest = std::max(longest, right - left + 1);
         }
 
