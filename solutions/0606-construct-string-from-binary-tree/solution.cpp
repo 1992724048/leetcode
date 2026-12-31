@@ -4,7 +4,7 @@
 
 namespace {
 
-enum class FrameStage : std::uint8_t { enter, after_left, after_right };
+enum class FrameStage : std::uint8_t { Enter, AfterLeft, AfterRight };
 
 struct Frame {
     TreeNode* node;
@@ -22,31 +22,31 @@ public:
         }
 
         std::vector<Frame> stack;
-        stack.push_back(Frame{.node = root, .stage = FrameStage::enter});
+        stack.push_back(Frame{.node = root, .stage = FrameStage::Enter});
 
         while (!stack.empty()) {
             TreeNode* node = stack.back().node;
             const FrameStage stage = stack.back().stage;
 
-            if (stage == FrameStage::enter) {
+            if (stage == FrameStage::Enter) {
                 output += std::to_string(node->val);
                 if (node->left != nullptr) {
                     output.push_back('(');
-                    stack.back().stage = FrameStage::after_left;
-                    stack.push_back(Frame{.node = node->left, .stage = FrameStage::enter});
+                    stack.back().stage = FrameStage::AfterLeft;
+                    stack.push_back(Frame{.node = node->left, .stage = FrameStage::Enter});
                 } else if (node->right != nullptr) {
                     output += "()(";
-                    stack.back().stage = FrameStage::after_right;
-                    stack.push_back(Frame{.node = node->right, .stage = FrameStage::enter});
+                    stack.back().stage = FrameStage::AfterRight;
+                    stack.push_back(Frame{.node = node->right, .stage = FrameStage::Enter});
                 } else {
                     stack.pop_back();
                 }
-            } else if (stage == FrameStage::after_left) {
+            } else if (stage == FrameStage::AfterLeft) {
                 output.push_back(')');
                 if (node->right != nullptr) {
                     output.push_back('(');
-                    stack.back().stage = FrameStage::after_right;
-                    stack.push_back(Frame{.node = node->right, .stage = FrameStage::enter});
+                    stack.back().stage = FrameStage::AfterRight;
+                    stack.push_back(Frame{.node = node->right, .stage = FrameStage::Enter});
                 } else {
                     stack.pop_back();
                 }
