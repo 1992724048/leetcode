@@ -74,7 +74,7 @@ private:
                 --valid_entries;
             }
 
-            const int without_right = previous_row[left_index * previous_stride];
+            const int without_right = (left < right) ? previous_row[left_index * previous_stride] : 0;
             fill_state(workspace, left, right, row + (left_index * stride), without_right, valid_entries);
         }
     }
@@ -202,7 +202,7 @@ private:
         chain_bases_.reserve(run_count);
         chain_strides_.reserve(run_count);
         chain_tails_.reserve(run_count);
-        chain_left_bases_.reserve(run_count);
+        chain_left_bases_.resize(run_count);
     }
 
     std::vector<int> colors_;
