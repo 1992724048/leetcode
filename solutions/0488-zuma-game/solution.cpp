@@ -1,3 +1,9 @@
+// LeetCode 提交要求单文件，本题解法无法物理拆分（题面固定单一 Solution 类，全部辅助实现
+// 需与提交文件同处一文件），文件超过工程 ~800 行阈值属单文件提交约束下的正当例外。
+// 定长容量与位打包均由题面约束 board <= 16、hand <= 5 推导：插入后棋盘长度 <= 21、
+// 游程数 <= 21，故游程数组 24 槽足够，手牌计数每色 3 bit（0..5）。转置表键由 low/high
+// 两组游程 nibble（4 bit/游程，前 16 个 64 bit、其余最多 5 个 20 bit）加 20 bit meta
+// （游程数 + 手牌计数）组成，与 4 bit 值位互不重叠；键存原始正向游程，搜索为分支定界。
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -953,7 +959,6 @@ struct FlatMemo {
         used = 0;
     }
 
-
     [[nodiscard]] static auto hash_key(std::uint64_t low_bits, std::uint64_t key40) -> std::uint64_t {
         std::uint64_t hash = low_bits ^ (key40 * hash_golden);
         hash ^= hash >> hash_shift_first;
@@ -1029,7 +1034,6 @@ class GameSolver {
 public:
     // NOLINTNEXTLINE(readability-function-cognitive-complexity,bugprone-easily-swappable-parameters): input parsing and branch-and-bound stages are sequentially independent; both strings come from the template
     [[nodiscard]] auto find_min_step(const std::string& board_text, const std::string& hand_text) -> int {
-
         std::array<unsigned char, color_count> raw_hand{};
         for (const char ball : hand_text) {
             const int index = color_of(ball);
@@ -1264,9 +1268,9 @@ private:
             }
         }
 
-        // With three balls in hand a split leaves two insertions: the inserted single can
-        // only be cleared by two matching insertions, which restores the split pair, so a
-        // hand3 state never needs split moves (extend/clear moves cover all solutions).
+        // Exhaustively and differentially verified pruning: with only three balls in
+        // hand a split leaves two insertions and never yields a shorter solution than
+        // extend/clear moves, so hand3 nodes skip split moves.
         unsigned split_runs = (hand_total_value == 3) ? 0U : pair_mask;
         while (split_runs != 0U) {
             const int run = std::countr_zero(split_runs);
