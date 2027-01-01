@@ -28,12 +28,6 @@
 #define OPT_936_HAS_AVX2_TARGET 0  // NOLINT(cppcoreguidelines-macro-usage): cross-compiler feature selection for conditional compilation
 #endif
 
-#ifdef _MSC_VER
-#define OPT_936_NOINLINE __declspec(noinline)  // NOLINT(cppcoreguidelines-macro-usage): cross-compiler noinline attribute selection
-#else
-#define OPT_936_NOINLINE [[gnu::noinline]]  // NOLINT(cppcoreguidelines-macro-usage): cross-compiler noinline attribute selection
-#endif
-
 namespace {
 
 constexpr int kMaxLength = 1000;
@@ -127,21 +121,18 @@ struct Workspace {  // NOLINT(cppcoreguidelines-pro-type-member-init): scratch b
 #if OPT_936_HAS_AVX2_TARGET
 constexpr int kPadWords = 16;
 constexpr int kWaveRowWords = 36;
-constexpr int kProbeStopDivisor = 64;
 constexpr int kWaveLetterCount = 26;
 constexpr int kWaveProbeCount = 4;
 constexpr int kWaveMinLength = 20;
 constexpr int kSlowWaveDivisor = 16;
 constexpr int kSlowWaveAbortCount = 3;
-constexpr int kAliveGuardDivisor = 3;
+constexpr int kAliveGuardDivisor = 8;
 constexpr long long kWaveBudgetLengthFactor = 8;
 constexpr long long kWaveWorkDivisor = 20;
 constexpr int kCandidateDensityDivisor = 4;
 constexpr unsigned kAllBytesMask = 0xFFFFFFFFU;
 constexpr int kVectorWords = 4;
-constexpr int kWaveMaxStrideWords = 16;
-constexpr std::size_t kWaveRowTableSize = static_cast<std::size_t>(kWaveLetterCount + 1) * static_cast<std::size_t>(kWaveRowWords);
-constexpr std::size_t kWaveTableWords = static_cast<std::size_t>(kMaxLength) * static_cast<std::size_t>(kWaveMaxStrideWords);
+constexpr std::size_t kWaveRowTableSize = static_cast<std::size_t>(kWaveLetterCount) * static_cast<std::size_t>(kWaveRowWords);
 
 struct ClearSpan {
     int start;
@@ -154,61 +145,29 @@ struct ProbeSpec {
     char value;
 };
 
-auto wave_clear_range(std::uint64_t* const alive, const ClearSpan& span) -> void {
+auto wave_clear_range(std::uint64_t* const alive, int& alive_count, const ClearSpan& span) -> void {
     const int first_word = word_index(span.start);
     const int last_word = word_index(span.end - 1);
     if (first_word == last_word) {
         const std::uint64_t lower = kAllOnes << static_cast<unsigned>(word_offset(span.start));
         const int end_bit = word_offset(span.end);
         const std::uint64_t upper = end_bit != 0 ? (std::uint64_t{1} << static_cast<unsigned>(end_bit)) - 1U : kAllOnes;
-        alive[first_word] &= ~(lower & upper);
+        const std::uint64_t mask = lower & upper;
+        alive_count -= std::popcount(alive[first_word] & mask);
+        alive[first_word] &= ~mask;
         return;
     }
     const std::uint64_t first_mask = kAllOnes << static_cast<unsigned>(word_offset(span.start));
+    alive_count -= std::popcount(alive[first_word] & first_mask);
     alive[first_word] &= ~first_mask;
-    const int middle_count = last_word - first_word - 1;
-    if (middle_count >= kVectorWords) {
-        std::memset(alive + first_word + 1, 0, static_cast<std::size_t>(middle_count) * sizeof(std::uint64_t));
-    } else {
-        for (int word = first_word + 1; word < last_word; ++word) {
-            alive[word] = 0;
-        }
+    for (int word = first_word + 1; word < last_word; ++word) {
+        alive_count -= std::popcount(alive[word]);
+        alive[word] = 0;
     }
     const int end_bit = word_offset(span.end);
     const std::uint64_t last_mask = end_bit != 0 ? (std::uint64_t{1} << static_cast<unsigned>(end_bit)) - 1U : kAllOnes;
+    alive_count -= std::popcount(alive[last_word] & last_mask);
     alive[last_word] &= ~last_mask;
-}
-
-__attribute__((target("avx2"))) auto wave_count_alive(const std::uint64_t* const alive, const int alive_words) -> int {
-    if (alive_words < kVectorWords) {
-        int count = 0;
-        for (int word = 0; word < alive_words; ++word) {
-            count += std::popcount(alive[word]);
-        }
-        return count;
-    }
-    const __m256i lookup = _mm256_setr_epi8(
-        0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4,
-        0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4);
-    const __m256i low_mask = _mm256_set1_epi8(0x0F);
-    const __m256i zero = _mm256_setzero_si256();
-    __m256i total = zero;
-    const int vector_words = (alive_words / kVectorWords) * kVectorWords;
-    for (int word = 0; word < vector_words; word += kVectorWords) {
-        const __m256i value = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(alive + word));
-        const __m256i low = _mm256_and_si256(value, low_mask);
-        const __m256i high = _mm256_and_si256(_mm256_srli_epi16(value, 4), low_mask);
-        const __m256i counts = _mm256_add_epi8(_mm256_shuffle_epi8(lookup, low), _mm256_shuffle_epi8(lookup, high));
-        total = _mm256_add_epi64(total, _mm256_sad_epu8(counts, zero));
-    }
-    alignas(kAvxBytes) std::array<std::uint64_t, kVectorWords> lanes{};
-    _mm256_store_si256(reinterpret_cast<__m256i*>(lanes.data()), total);
-    const auto* const lane_data = lanes.data();
-    int count = static_cast<int>(lane_data[0] + lane_data[1] + lane_data[2] + lane_data[3]);
-    for (int word = vector_words; word < alive_words; ++word) {
-        count += std::popcount(alive[word]);
-    }
-    return count;
 }
 
 __attribute__((target("avx2"))) auto wave_build_probe_mask(const char* const target_data, const ProbeSpec& spec, std::uint64_t* const mask_data) -> void {
@@ -322,41 +281,6 @@ auto wave_collect_probes(const int stamp_length, std::array<int, kWaveProbeCount
     return probe_count;
 }
 
-__attribute__((target("avx2"))) auto wave_filter_candidates(std::uint64_t* const candidates_data, const int candidate_word_count, const std::uint64_t* const probe_mask_data) -> int {
-    int total = 0;
-    for (int word = 0; word < candidate_word_count; ++word) {
-        candidates_data[word] &= probe_mask_data[word];
-        total += std::popcount(candidates_data[word]);
-    }
-    return total;
-}
-
-auto wave_sole_candidate(const std::uint64_t* const candidates_data, const int candidate_word_count) -> int {
-    for (int word = 0; word < candidate_word_count; ++word) {
-        if (candidates_data[word] != 0) {
-            return (word * kWordBits) + std::countr_zero(candidates_data[word]);
-        }
-    }
-    return 0;
-}
-
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): stamp length and candidate word count are distinct positional dimensions fixed by the single internal caller
-__attribute__((target("avx2"))) auto wave_collect_candidates(const char* const stamp_data, const char* const target_data, const int stamp_length, const int candidate_word_count, const std::uint64_t* const candidates_data, const bool probes_cover_all, std::uint16_t* const match_data) -> int {
-    int match_count = 0;
-    for (int word = 0; word < candidate_word_count; ++word) {
-        std::uint64_t bits = candidates_data[word];
-        while (bits != 0) {
-            const int bit = std::countr_zero(bits);
-            bits &= bits - 1;
-            const int start = (word * kWordBits) + bit;
-            if (probes_cover_all || wave_verify_window(stamp_data, target_data + start, stamp_length)) {
-                match_data[match_count++] = static_cast<std::uint16_t>(start);
-            }
-        }
-    }
-    return match_count;
-}
-
 __attribute__((target("avx2"))) auto wave_find_initial_matches(const std::string& stamp, const std::string& target, const int stamp_length, std::uint16_t* const match_data) -> int {
     const char* const stamp_data = stamp.data();
     const char* const target_data = target.data();
@@ -375,41 +299,42 @@ __attribute__((target("avx2"))) auto wave_find_initial_matches(const std::string
         candidates_data[word_index(window_count - 1)] &= (std::uint64_t{1} << static_cast<unsigned>(window_tail)) - 1U;
     }
     const auto* const probe_data = probes.data();
-    const int stop_limit = std::max(1, window_count / kProbeStopDivisor);
-    int candidate_total = 0;
-    bool all_probes_applied = true;
     for (int i = 0; i < probe_count; ++i) {
         std::array<std::uint64_t, kMaxWords> probe_mask{};
         auto* const probe_mask_data = probe_mask.data();
         const ProbeSpec spec{.offset = probe_data[i], .count = window_count, .value = stamp_data[probe_data[i]]};
         wave_build_probe_mask(target_data, spec, probe_mask_data);
-        candidate_total = wave_filter_candidates(candidates_data, candidate_word_count, probe_mask_data);
-        if (candidate_total == 0) {
-            return 0;
+        for (int word = 0; word < candidate_word_count; ++word) {
+            candidates_data[word] &= probe_mask_data[word];
         }
-        if (candidate_total == 1) {
-            const int sole_start = wave_sole_candidate(candidates_data, candidate_word_count);
-            if (wave_verify_window(stamp_data, target_data + sole_start, stamp_length)) {
-                match_data[0] = static_cast<std::uint16_t>(sole_start);
-                return 1;
+    }
+    const bool probes_cover_all = probe_count == stamp_length;
+    if (!probes_cover_all) {
+        int candidate_total = 0;
+        for (int word = 0; word < candidate_word_count; ++word) {
+            candidate_total += std::popcount(candidates_data[word]);
+        }
+        if (candidate_total > window_count / kCandidateDensityDivisor) {
+            return wave_kmp_matches(stamp_data, target_data, stamp_length, target_length, match_data);
+        }
+    }
+    int match_count = 0;
+    for (int word = 0; word < candidate_word_count; ++word) {
+        std::uint64_t bits = candidates_data[word];
+        while (bits != 0) {
+            const int bit = std::countr_zero(bits);
+            bits &= bits - 1;
+            const int start = (word * kWordBits) + bit;
+            if (probes_cover_all || wave_verify_window(stamp_data, target_data + start, stamp_length)) {
+                match_data[match_count++] = static_cast<std::uint16_t>(start);
             }
-            return 0;
-        }
-        if (i + 1 < probe_count && candidate_total <= stop_limit) {
-            all_probes_applied = false;
-            break;
         }
     }
-    const bool probes_cover_all = all_probes_applied && probe_count == stamp_length;
-    if (all_probes_applied && !probes_cover_all && candidate_total > window_count / kCandidateDensityDivisor) {
-        return wave_kmp_matches(stamp_data, target_data, stamp_length, target_length, match_data);
-    }
-    return wave_collect_candidates(stamp_data, target_data, stamp_length, candidate_word_count, candidates_data, probes_cover_all, match_data);
+    return match_count;
 }
 
 template <int VecCount>
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): blocked and table are distinct output buffers (current wave result vs cached per-index rows)
-__attribute__((target("avx2"))) auto wave_accumulate_store(const std::uint64_t* const source_rows, const int* const letter_slots, const char* const target_data, const int stamp_length, const std::uint64_t* const alive, const int alive_words, const std::uint64_t* const valid_words, std::uint64_t* const blocked, std::uint64_t* const table, const int stride) -> void {
+__attribute__((target("avx2"))) auto wave_accumulate_live(const std::uint64_t* const source_rows, const char* const target_data, const int stamp_length, const std::uint64_t* const alive, const int alive_words, const std::uint64_t* const valid_words, std::uint64_t* const blocked) -> void {
     std::array<__m256i, VecCount> mask_vectors{};
     std::array<__m256i, VecCount> accumulators{};
     auto* const mask_data = mask_vectors.data();
@@ -426,21 +351,19 @@ __attribute__((target("avx2"))) auto wave_accumulate_store(const std::uint64_t* 
             bits &= bits - 1;
             const int index = (aword * kWordBits) + bit;
             const int letter = static_cast<unsigned char>(target_data[index]) - 'a';
-            const int row_slot = (letter >= 0 && letter < kWaveLetterCount) ? letter_slots[letter] : 0;
-            const auto row_offset = static_cast<std::ptrdiff_t>(row_slot) * kWaveRowWords;
+            const int safe_letter = (letter >= 0 && letter < kWaveLetterCount) ? letter : 0;
+            const auto row_offset = static_cast<std::ptrdiff_t>(safe_letter) * kWaveRowWords;
             const std::uint64_t* const source_base = source_rows + row_offset;
             const int base_bit = (stamp_length - 1 - index) + (kPadWords * kWordBits);
             const std::uint64_t* const source = source_base + word_index(base_bit);
             const int offset = word_offset(base_bit);
             const __m256i right_count = _mm256_set1_epi64x(static_cast<long long>(offset));
             const __m256i left_count = _mm256_set1_epi64x(static_cast<long long>(kWordBits - offset));
-            std::uint64_t* const table_row = table + (static_cast<std::ptrdiff_t>(index) * stride);
             for (int vec_index = 0; vec_index < VecCount; ++vec_index) {
                 const auto word_shift = static_cast<std::ptrdiff_t>(vec_index) * kVectorWords;
                 const __m256i low = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(source + word_shift));
                 const __m256i high = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(source + word_shift + 1));
                 const __m256i value = _mm256_and_si256(_mm256_or_si256(_mm256_srlv_epi64(low, right_count), _mm256_sllv_epi64(high, left_count)), mask_data[vec_index]);
-                _mm256_storeu_si256(reinterpret_cast<__m256i*>(table_row + word_shift), value);
                 acc_data[vec_index] = _mm256_or_si256(acc_data[vec_index], value);
             }
         }
@@ -451,103 +374,29 @@ __attribute__((target("avx2"))) auto wave_accumulate_store(const std::uint64_t* 
     }
 }
 
-template <int VecCount>
-__attribute__((target("avx2"))) auto wave_accumulate_table(const std::uint64_t* const table, const int stride, const std::uint64_t* const alive, const int alive_words, std::uint64_t* const blocked) -> void {
-    std::array<__m256i, VecCount> accumulators{};
-    auto* const acc_data = accumulators.data();
-    for (int vec_index = 0; vec_index < VecCount; ++vec_index) {
-        acc_data[vec_index] = _mm256_setzero_si256();
-    }
-    for (int aword = 0; aword < alive_words; ++aword) {
-        std::uint64_t bits = alive[aword];
-        while (bits != 0) {
-            const int bit = std::countr_zero(bits);
-            bits &= bits - 1;
-            const int index = (aword * kWordBits) + bit;
-            const std::uint64_t* const row = table + (static_cast<std::ptrdiff_t>(index) * stride);
-            for (int vec_index = 0; vec_index < VecCount; ++vec_index) {
-                const auto word_shift = static_cast<std::ptrdiff_t>(vec_index) * kVectorWords;
-                const __m256i value = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(row + word_shift));
-                acc_data[vec_index] = _mm256_or_si256(acc_data[vec_index], value);
-            }
-        }
-    }
-    for (int vec_index = 0; vec_index < VecCount; ++vec_index) {
-        const auto word_shift = static_cast<std::ptrdiff_t>(vec_index) * kVectorWords;
-        _mm256_storeu_si256(reinterpret_cast<__m256i*>(blocked + word_shift), acc_data[vec_index]);
-    }
-}
-
-__attribute__((target("avx2"))) auto wave_build_mismatch_rows(const std::string& stamp, const int stamp_length, std::uint64_t* const row_table, int* const letter_slots) -> bool {
+auto wave_build_mismatch_rows(const std::string& stamp, const int stamp_length, std::uint64_t* const row_table) -> void {
     const int stamp_words = word_index(stamp_length + static_cast<int>(kWordMask));
-    auto* const base_data = row_table;
-    std::fill_n(base_data, kWaveRowWords, std::uint64_t{0});
-    std::fill_n(base_data + kPadWords, stamp_words, kAllOnes);
+    for (int letter = 0; letter < kWaveLetterCount; ++letter) {
+        const auto row_offset = (static_cast<std::ptrdiff_t>(letter) * kWaveRowWords) + kPadWords;
+        std::fill_n(row_table + row_offset, stamp_words, kAllOnes);
+    }
     const int stamp_tail = word_offset(stamp_length);
     if (stamp_tail != 0) {
-        base_data[kPadWords + stamp_words - 1] &= (std::uint64_t{1} << static_cast<unsigned>(stamp_tail)) - 1U;
-    }
-    for (int letter = 0; letter < kWaveLetterCount; ++letter) {
-        letter_slots[letter] = 0;
+        const std::uint64_t tail_mask = (std::uint64_t{1} << static_cast<unsigned>(stamp_tail)) - 1U;
+        for (int letter = 0; letter < kWaveLetterCount; ++letter) {
+            const auto index = ((static_cast<std::ptrdiff_t>(letter) * kWaveRowWords) + kPadWords + stamp_words) - 1;
+            row_table[index] &= tail_mask;
+        }
     }
     const char* const stamp_data = stamp.data();
-    std::uint32_t present_mask = 0U;
     for (int position = 0; position < stamp_length; ++position) {
-        const int letter = static_cast<unsigned char>(stamp_data[position]) - 'a';
+        const char stamp_char = stamp_data[stamp_length - 1 - position];
+        const int letter = static_cast<unsigned char>(stamp_char) - 'a';
         if (letter >= 0 && letter < kWaveLetterCount) {
-            present_mask |= 1U << static_cast<unsigned>(letter);
+            const auto index = (static_cast<std::ptrdiff_t>(letter) * kWaveRowWords) + kPadWords + word_index(position);
+            row_table[index] &= ~(std::uint64_t{1} << static_cast<unsigned>(word_offset(position)));
         }
     }
-    int next_slot = 1;
-    for (int letter = 0; letter < kWaveLetterCount; ++letter) {
-        if ((present_mask & (1U << static_cast<unsigned>(letter))) != 0U) {
-            letter_slots[letter] = next_slot;
-            std::memcpy(row_table + (static_cast<std::ptrdiff_t>(next_slot) * kWaveRowWords), base_data, static_cast<std::size_t>(kWaveRowWords) * sizeof(std::uint64_t));
-            ++next_slot;
-        }
-    }
-    if (present_mask == 0U) {
-        return false;
-    }
-    alignas(kAvxBytes) std::array<char, kMaxLength + kWordBits> rev_buffer;  // NOLINT(cppcoreguidelines-pro-type-member-init): every byte in the padded range read by the vector compares is written below
-    auto* const rev_data = rev_buffer.data();
-    const __m256i reverse_mask = _mm256_setr_epi8(
-        15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0,
-        15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
-    const int full_chunks = stamp_length / kAvxBytes;
-    for (int chunk = 0; chunk < full_chunks; ++chunk) {
-        const int base = stamp_length - ((chunk + 1) * kAvxBytes);
-        const __m256i raw = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(stamp_data + base));
-        const __m256i shuffled = _mm256_shuffle_epi8(raw, reverse_mask);
-        const __m256i reversed = _mm256_permute2x128_si256(shuffled, shuffled, 0x01);
-        _mm256_storeu_si256(reinterpret_cast<__m256i*>(rev_data + (static_cast<std::ptrdiff_t>(chunk) * kAvxBytes)), reversed);
-    }
-    const int tail_start = full_chunks * kAvxBytes;
-    const int tail_count = stamp_length - tail_start;
-    for (int offset = 0; offset < tail_count; ++offset) {
-        rev_data[tail_start + offset] = stamp_data[tail_count - 1 - offset];
-    }
-    const int padded_length = stamp_words * kWordBits;
-    for (int position = stamp_length; position < padded_length; ++position) {
-        rev_data[position] = 0;
-    }
-    for (int letter = 0; letter < kWaveLetterCount; ++letter) {
-        if ((present_mask & (1U << static_cast<unsigned>(letter))) == 0U) {
-            continue;
-        }
-        std::uint64_t* const row_words = row_table + (static_cast<std::ptrdiff_t>(letter_slots[letter]) * kWaveRowWords) + kPadWords;
-        const __m256i broadcast = _mm256_set1_epi8(static_cast<char>('a' + letter));
-        for (int word = 0; word < stamp_words; ++word) {
-            const auto byte_offset = static_cast<std::ptrdiff_t>(word) * kWordBits;
-            const __m256i low_chunk = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(rev_data + byte_offset));
-            const __m256i high_chunk = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(rev_data + byte_offset + kAvxBytes));
-            const auto low_bits = static_cast<std::uint32_t>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(low_chunk, broadcast)));
-            const auto high_bits = static_cast<std::uint32_t>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(high_chunk, broadcast)));
-            const std::uint64_t equal_bits = static_cast<std::uint64_t>(low_bits) | (static_cast<std::uint64_t>(high_bits) << static_cast<unsigned>(kAvxBytes));
-            row_words[word] &= ~equal_bits;
-        }
-    }
-    return true;
 }
 
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): window and word counts are always passed from wave_sweep in fixed order
@@ -562,44 +411,57 @@ auto wave_prepare_valid_words(const int window_count, const int out_words, std::
 }
 
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): window count and word count are internal positional dimensions fixed by the caller
-auto wave_apply_ready_masks(const std::uint64_t* const blocked, std::uint64_t* const removed, const int out_words, const int stamp_length, const std::uint64_t* const valid_words, int* const order_data, int& order_size, std::uint64_t* const alive) -> bool {
+auto wave_collect_ready(const std::uint64_t* const blocked, const std::uint64_t* const removed, const int window_count, const int out_words, std::uint64_t* const ready) -> bool {
     bool any_ready = false;
-    int wave_first = -1;
-    int wave_end = 0;
+    const int window_tail = word_offset(window_count);
     for (int word = 0; word < out_words; ++word) {
-        std::uint64_t bits = (~blocked[word]) & valid_words[word] & ~removed[word];
-        if (bits != 0) {
-            any_ready = true;
-            removed[word] |= bits;
-            while (bits != 0) {
-                const int bit = std::countr_zero(bits);
-                bits &= bits - 1;
-                const int window = (word * kWordBits) + bit;
-                order_data[order_size++] = window;
-                if (wave_first < 0) {
-                    wave_first = window;
-                    wave_end = window + stamp_length;
-                } else if (window <= wave_end) {
-                    wave_end = window + stamp_length;
-                } else {
-                    wave_clear_range(alive, ClearSpan{.start = wave_first, .end = wave_end});
-                    wave_first = window;
-                    wave_end = window + stamp_length;
-                }
-            }
+        std::uint64_t valid = kAllOnes;
+        if (word == out_words - 1 && window_tail != 0) {
+            valid = (std::uint64_t{1} << static_cast<unsigned>(window_tail)) - 1U;
         }
-    }
-    if (wave_first >= 0) {
-        wave_clear_range(alive, ClearSpan{.start = wave_first, .end = wave_end});
+        const std::uint64_t value = (~blocked[word]) & valid & ~removed[word];
+        ready[word] = value;
+        if (value != 0) {
+            any_ready = true;
+        }
     }
     return any_ready;
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): bit word count and stamp length are distinct positional dimensions fixed by the caller
+auto wave_apply_ready(const std::uint64_t* const ready, const int out_words, const int stamp_length, std::uint64_t* const removed, std::vector<int>& order, std::uint64_t* const alive, int& alive_count) -> void {
+    int wave_first = -1;
+    int wave_end = 0;
+    for (int word = 0; word < out_words; ++word) {
+        std::uint64_t bits = ready[word];
+        while (bits != 0) {
+            const int bit = std::countr_zero(bits);
+            bits &= bits - 1;
+            const int window = (word * kWordBits) + bit;
+            removed[word] |= std::uint64_t{1} << static_cast<unsigned>(bit);
+            order.push_back(window);
+            if (wave_first < 0) {
+                wave_first = window;
+                wave_end = window + stamp_length;
+            } else if (window <= wave_end) {
+                wave_end = window + stamp_length;
+            } else {
+                wave_clear_range(alive, alive_count, ClearSpan{.start = wave_first, .end = wave_end});
+                wave_first = window;
+                wave_end = window + stamp_length;
+            }
+        }
+    }
+    if (wave_first >= 0) {
+        wave_clear_range(alive, alive_count, ClearSpan{.start = wave_first, .end = wave_end});
+    }
+}
+
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): match count and stamp length are positional; removed and alive bitsets are distinct role buffers
-auto wave_apply_initial_matches(const std::uint16_t* const match_data, const int match_count, const int stamp_length, int* const order_data, int& order_size, std::uint64_t* const removed, std::uint64_t* const alive) -> void {
+auto wave_apply_initial_matches(const std::uint16_t* const match_data, const int match_count, const int stamp_length, std::vector<int>& order, std::uint64_t* const removed, std::uint64_t* const alive, int& alive_count) -> void {
     for (int i = 0; i < match_count; ++i) {
         const int start = match_data[i];
-        order_data[order_size++] = start;
+        order.push_back(start);
         removed[word_index(start)] |= std::uint64_t{1} << static_cast<unsigned>(word_offset(start));
     }
     int merge_start = match_data[0];
@@ -609,39 +471,27 @@ auto wave_apply_initial_matches(const std::uint16_t* const match_data, const int
         if (start <= merge_end) {
             merge_end = start + stamp_length;
         } else {
-            wave_clear_range(alive, ClearSpan{.start = merge_start, .end = merge_end});
+            wave_clear_range(alive, alive_count, ClearSpan{.start = merge_start, .end = merge_end});
             merge_start = start;
             merge_end = start + stamp_length;
         }
     }
-    wave_clear_range(alive, ClearSpan{.start = merge_start, .end = merge_end});
+    wave_clear_range(alive, alive_count, ClearSpan{.start = merge_start, .end = merge_end});
 }
 
-auto wave_accumulate_dispatch(const int vec_count, const std::uint64_t* const source_rows, const int* const letter_slots, const char* const target_data, const int stamp_length, const std::uint64_t* const alive, const int alive_words, const std::uint64_t* const valid_words, std::uint64_t* const blocked, std::uint64_t* const table, const int stride) -> void {
+auto wave_accumulate_dispatch(const int vec_count, const std::uint64_t* const source_rows, const char* const target_data, const int stamp_length, const std::uint64_t* const alive, const int alive_words, const std::uint64_t* const valid_words, std::uint64_t* const blocked) -> void {
     if (vec_count == 1) {
-        wave_accumulate_store<1>(source_rows, letter_slots, target_data, stamp_length, alive, alive_words, valid_words, blocked, table, stride);
+        wave_accumulate_live<1>(source_rows, target_data, stamp_length, alive, alive_words, valid_words, blocked);
     } else if (vec_count == 2) {
-        wave_accumulate_store<2>(source_rows, letter_slots, target_data, stamp_length, alive, alive_words, valid_words, blocked, table, stride);
+        wave_accumulate_live<2>(source_rows, target_data, stamp_length, alive, alive_words, valid_words, blocked);
     } else if (vec_count == 3) {
-        wave_accumulate_store<3>(source_rows, letter_slots, target_data, stamp_length, alive, alive_words, valid_words, blocked, table, stride);
+        wave_accumulate_live<3>(source_rows, target_data, stamp_length, alive, alive_words, valid_words, blocked);
     } else {
-        wave_accumulate_store<4>(source_rows, letter_slots, target_data, stamp_length, alive, alive_words, valid_words, blocked, table, stride);
+        wave_accumulate_live<4>(source_rows, target_data, stamp_length, alive, alive_words, valid_words, blocked);
     }
 }
 
-auto wave_accumulate_table_dispatch(const int vec_count, const std::uint64_t* const table, const int stride, const std::uint64_t* const alive, const int alive_words, std::uint64_t* const blocked) -> void {
-    if (vec_count == 1) {
-        wave_accumulate_table<1>(table, stride, alive, alive_words, blocked);
-    } else if (vec_count == 2) {
-        wave_accumulate_table<2>(table, stride, alive, alive_words, blocked);
-    } else if (vec_count == 3) {
-        wave_accumulate_table<3>(table, stride, alive, alive_words, blocked);
-    } else {
-        wave_accumulate_table<4>(table, stride, alive, alive_words, blocked);
-    }
-}
-
-auto wave_sweep(const std::string& stamp, const std::string& target, const int stamp_length, const int target_length, const int window_count, int* const order_data, int& order_size) -> int {
+auto wave_sweep(const std::string& stamp, const std::string& target, const int stamp_length, const int target_length, const int window_count, std::vector<int>& order) -> int {
     const int out_words = word_index(window_count + static_cast<int>(kWordMask));
     const int stride = ((out_words + kVectorWords - 1) / kVectorWords) * kVectorWords;
     const int alive_words = word_index(target_length + static_cast<int>(kWordMask));
@@ -651,6 +501,7 @@ auto wave_sweep(const std::string& stamp, const std::string& target, const int s
     if (match_count == 0) {
         return 0;
     }
+    order.reserve(static_cast<std::size_t>(window_count));
     std::array<std::uint64_t, kMaxWords> alive{};
     auto* const alive_data = alive.data();
     for (int word = 0; word < alive_words; ++word) {
@@ -663,10 +514,9 @@ auto wave_sweep(const std::string& stamp, const std::string& target, const int s
     int alive_count = target_length;
     std::array<std::uint64_t, kMaxWords> removed{};
     auto* const removed_data = removed.data();
-    wave_apply_initial_matches(matches.data(), match_count, stamp_length, order_data, order_size, removed_data, alive_data);
-    alive_count = wave_count_alive(alive_data, alive_words);
+    wave_apply_initial_matches(matches.data(), match_count, stamp_length, order, removed_data, alive_data, alive_count);
     if (alive_count == 0) {
-        std::reverse(order_data, order_data + order_size);
+        std::ranges::reverse(order);
         return 1;
     }
     const long long wave_budget_units = (kWaveBudgetLengthFactor * static_cast<long long>(target_length))
@@ -674,21 +524,15 @@ auto wave_sweep(const std::string& stamp, const std::string& target, const int s
     if (alive_count > target_length / kAliveGuardDivisor && static_cast<long long>(alive_count) * vec_count > wave_budget_units) {
         return -1;
     }
-    std::array<std::uint64_t, kWaveRowTableSize> mismatch_bits;  // NOLINT(cppcoreguidelines-pro-type-member-init): only the base row and slots present in the stamp are written before use; zero-initializing the 7.8 KB table would add fixed cost
+    std::array<std::uint64_t, kWaveRowTableSize> mismatch_bits{};
     auto* const row_table = mismatch_bits.data();
-    std::array<int, kWaveLetterCount> letter_slots{};
-    if (!wave_build_mismatch_rows(stamp, stamp_length, row_table, letter_slots.data())) {
-        return 0;
-    }
+    wave_build_mismatch_rows(stamp, stamp_length, row_table);
     const char* const target_data = target.data();
     std::array<std::uint64_t, kMaxWords> valid_words{};
     auto* const valid_data = valid_words.data();
     wave_prepare_valid_words(window_count, out_words, valid_data);
     std::array<std::uint64_t, kMaxWords> blocked{};
     auto* const blocked_data = blocked.data();
-    alignas(kAvxBytes) static thread_local std::array<std::uint64_t, kWaveTableWords> s_wave_table;
-    auto* const table_data = s_wave_table.data();
-    bool use_table = false;
     long long wave_work_units = 0;
     const int slow_limit = std::max(2, stamp_length / kSlowWaveDivisor);
     int slow_waves = 0;
@@ -698,17 +542,14 @@ auto wave_sweep(const std::string& stamp, const std::string& target, const int s
             return -1;
         }
         const int alive_before = alive_count;
-        if (use_table) {
-            wave_accumulate_table_dispatch(vec_count, table_data, stride, alive_data, alive_words, blocked_data);
-        } else {
-            // NOLINTNEXTLINE(readability-suspicious-call-argument): mismatch rows source table and per-index wave table are distinct buffers in fixed API order
-            wave_accumulate_dispatch(vec_count, row_table, letter_slots.data(), target_data, stamp_length, alive_data, alive_words, valid_data, blocked_data, table_data, stride);
-            use_table = true;
-        }
-        if (!wave_apply_ready_masks(blocked_data, removed_data, out_words, stamp_length, valid_data, order_data, order_size, alive_data)) {
+        std::fill_n(blocked_data, stride, std::uint64_t{0});
+        wave_accumulate_dispatch(vec_count, row_table, target_data, stamp_length, alive_data, alive_words, valid_data, blocked_data);
+        std::array<std::uint64_t, kMaxWords> ready{};
+        auto* const ready_data = ready.data();
+        if (!wave_collect_ready(blocked_data, removed_data, window_count, out_words, ready_data)) {
             return 0;
         }
-        alive_count = wave_count_alive(alive_data, alive_words);
+        wave_apply_ready(ready_data, out_words, stamp_length, removed_data, order, alive_data, alive_count);
         const int cleared_now = alive_before - alive_count;
         if (cleared_now < slow_limit && alive_count > target_length / kAliveGuardDivisor) {
             ++slow_waves;
@@ -719,7 +560,7 @@ auto wave_sweep(const std::string& stamp, const std::string& target, const int s
             slow_waves = 0;
         }
     }
-    std::reverse(order_data, order_data + order_size);
+    std::ranges::reverse(order);
     return 1;
 }
 #endif
@@ -740,29 +581,17 @@ public:
 #if OPT_936_HAS_AVX2_TARGET
         const bool avx2_available = cpu_has_avx2_cached();
         if (avx2_available && target_length >= kWaveMinLength) {
-            std::array<int, kMaxLength + 2> wave_order_buf;  // NOLINT(cppcoreguidelines-pro-type-member-init): wave_sweep writes the first order_size entries before a successful copy; zero-initializing the 4 KB buffer would add fixed cost
-            int wave_order_size = 0;
-            const int wave_status = wave_sweep(stamp, target, stamp_length, target_length, window_count, wave_order_buf.data(), wave_order_size);
+            std::vector<int> wave_order;
+            const int wave_status = wave_sweep(stamp, target, stamp_length, target_length, window_count, wave_order);
             if (wave_status == 1) {
-                std::vector<int> result(static_cast<std::size_t>(wave_order_size));
-                if (wave_order_size != 0) {
-                    std::memcpy(result.data(), wave_order_buf.data(), static_cast<std::size_t>(wave_order_size) * sizeof(int));
-                }
-                return result;
+                return wave_order;
             }
             if (wave_status == 0) {
                 return {};
             }
         }
-        return solve_incremental(stamp, target, stamp_length, target_length, window_count, avx2_available);
-#else
-        return solve_incremental(stamp, target, stamp_length, target_length, window_count, false);
 #endif
-    }
 
-private:
-    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): lengths and window count are positional dimensions passed from the single call site
-    OPT_936_NOINLINE static auto solve_incremental(std::string& stamp, std::string& target, const int stamp_length, const int target_length, const int window_count, const bool avx2_available) -> std::vector<int> {
         Workspace work;
         work.target = &target;
         work.stamp_length = stamp_length;
@@ -781,7 +610,6 @@ private:
             compute_initial_remaining(work, stamp, target);
         }
 #else
-        (void)avx2_available;
         compute_initial_remaining(work, stamp, target);
 #endif
         initialize_alive(work);
@@ -798,6 +626,8 @@ private:
         }
         return result;
     }
+
+private:
 #if OPT_936_HAS_AVX2_TARGET
     static auto cpu_has_avx2() -> bool {
         unsigned eax = 0;
