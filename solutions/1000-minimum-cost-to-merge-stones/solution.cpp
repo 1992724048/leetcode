@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <limits>
 #include <vector>
 
@@ -40,36 +41,42 @@ auto merge_two_at_a_time(const std::array<int, max_stone_count + 1>& prefix, con
 
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): internal helper called from a single site in (stone_count, step) order
 auto merge_with_step(const std::array<int, max_stone_count + 1>& prefix, const int stone_count, const int step) -> int {
-    std::array<std::array<int, max_stone_count>, max_stone_count> cost;
-    for (int index = 0; index < stone_count; ++index) {
-        cost[index][index] = 0;
+    std::array<int, static_cast<std::size_t>(max_stone_count) * max_stone_count> cost;
+    const int diagonal_step = max_stone_count + 1;
+    int* diagonal_entry = cost.data();
+    for (int index = 0; index < stone_count - 1; ++index) {
+        *diagonal_entry = 0;
+        diagonal_entry += diagonal_step;
     }
+    *diagonal_entry = 0;
 
     const int column_increment = step * max_stone_count;
     for (int left = stone_count - 2; left >= 0; --left) {
         int distance = 0;
-        const int* const left_row = cost[left].data();
+        const int row_offset = left * max_stone_count;
+        const int next_row_offset = (left + 1) * max_stone_count;
+        int* const left_row = cost.data() + row_offset;
+        const int* const next_row = cost.data() + next_row_offset;
         for (int right = left + 1; right < stone_count; ++right) {
-            int best = cost[left + 1][right];
-            if (left + step < right) {
-                const int* row_entry = left_row + left + step;
-                const int* column_entry = &cost[left + step + 1][right];
-                for (int split = left + step; split < right; split += step) {
-                    best = std::min(best, *row_entry + *column_entry);
-                    row_entry += step;
-                    column_entry += column_increment;
-                }
+            int best = next_row[right];
+            const int* row_entry = left_row + left;
+            const int* column_entry = next_row + right;
+            for (int split = left + step; split < right; split += step) {
+                // Advance before reading so no pointer is left beyond the last processed split after the loop.
+                row_entry += step;
+                column_entry += column_increment;
+                best = std::min(best, *row_entry + *column_entry);
             }
             ++distance;
             if (distance == step) {
                 best += prefix[right + 1] - prefix[left];
                 distance = 0;
             }
-            cost[left][right] = best;
+            left_row[right] = best;
         }
     }
 
-    return cost[0][stone_count - 1];
+    return cost[stone_count - 1];
 }
 
 }  // namespace
