@@ -22,13 +22,12 @@ constexpr int single_removal_limit = 5;
 constexpr int mask_bit_capacity = 32;
 constexpr int memo_lower_bound_flag = 8;
 constexpr std::uint32_t hand_count_mask = 7U;
-constexpr unsigned hand_color_slots = 0x9249U;  // bits 0,3,6,9,12: one per 3-bit hand counter
+constexpr unsigned hand_color_slots = 0x1249U;  // bits 0,3,6,9,12: one per 3-bit hand counter
 constexpr unsigned hand_bits_per_color = 3U;
 constexpr int low_run_capacity = 16;
 constexpr unsigned run_bits_per_symbol = 4U;
 constexpr std::uint64_t run_symbol_mask = 0xFULL;
 constexpr std::size_t initial_memo_capacity = 1024;
-constexpr std::size_t dirty_extra_capacity = 16;
 constexpr unsigned run_count_bits = 5U;
 constexpr unsigned meta_shift = 20U;
 constexpr unsigned value_shift = 40U;
@@ -277,13 +276,13 @@ inline void split_pair(Board& board, int run_index, int new_color) {
 #endif
 inline void decode_two_colors(std::uint32_t hand_packed, int& first, int& second) {
     const unsigned occupied = (hand_packed | (hand_packed >> 1U) | (hand_packed >> 2U)) & hand_color_slots;
-    first = static_cast<int>(std::countr_zero(occupied) / 3U);
+    first = std::countr_zero(occupied) / 3;
     if (hand_amount(hand_packed, first) >= 2) {
         second = first;
         return;
     }
     const unsigned remaining = occupied & ~(1U << (hand_bits_per_color * static_cast<unsigned>(first)));
-    second = (remaining == 0U) ? first : static_cast<int>(std::countr_zero(remaining) / 3U);
+    second = (remaining == 0U) ? first : (std::countr_zero(remaining) / 3);
 }
 
 #if defined(__clang__) || defined(__GNUC__)
@@ -848,7 +847,7 @@ struct CanonState {
 struct Canonizer {
     template <bool Reverse>
     [[nodiscard]] auto pack_direction(const Board& board, const std::array<unsigned char, color_count>& raw_hand, Packed& out_packed) -> std::uint32_t {
-        std::array<unsigned char, color_count> map;
+        std::array<unsigned char, color_count> map{};
         map.fill(unset_label);
         std::array<unsigned char, color_count> off{};
         std::uint64_t low_bits = 0;
@@ -951,7 +950,7 @@ struct Canonizer {
 
 // key40 = packed.high_bits (20 bits: runs 16..20) | meta << 20, where meta is 20 bits:
 // low 5 bits run count (<= 21), next 15 bits hand counts (3 bits per color, 0..5).
-// high_meta packs key40 in bits 0..39 and value+1 in bits 40..46; 0 marks an empty slot
+// high_meta packs key40 in bits 0..39 and value+1 (1..15, 4 bits) in bits 40..43; 0 marks an empty slot
 // (valid states always have a non-empty board, hence a non-zero run count).
 struct MemoEntry {
     std::uint64_t low_bits = 0;
@@ -960,7 +959,6 @@ struct MemoEntry {
 
 struct FlatMemo {
     std::vector<MemoEntry> entries;
-    std::vector<std::uint32_t> dirty;
     std::size_t mask = 0;
     std::size_t used = 0;
 
@@ -972,19 +970,10 @@ struct FlatMemo {
             cap <<= 1U;
         }
         entries.assign(cap, MemoEntry{});
-        dirty.clear();
-        dirty.reserve((cap / 2) + dirty_extra_capacity);
         mask = cap - 1;
         used = 0;
     }
 
-    void reset_dirty() {
-        for (const std::uint32_t index : dirty) {
-            entries[index] = MemoEntry{};
-        }
-        dirty.clear();
-        used = 0;
-    }
 
     [[nodiscard]] static auto hash_key(std::uint64_t low_bits, std::uint64_t key40) -> std::uint64_t {
         std::uint64_t hash = low_bits ^ (key40 * hash_golden);
@@ -1016,7 +1005,6 @@ struct FlatMemo {
         }
         entries[slot].low_bits = low_bits;
         entries[slot].high_meta = key40 | (stored << value_shift);
-        dirty.push_back(static_cast<std::uint32_t>(slot));
         ++used;
     }
 
@@ -1046,7 +1034,6 @@ struct FlatMemo {
             if (entry.high_meta == 0) {
                 entry.low_bits = low_bits;
                 entry.high_meta = key40 | (stored << value_shift);
-                dirty.push_back(static_cast<std::uint32_t>(slot));
                 ++used;
                 return;
             }
@@ -1061,7 +1048,7 @@ struct FlatMemo {
 
 class GameSolver {
 public:
-    // NOLINTNEXTLINE(readability-function-cognitive-complexity,bugprone-easily-swappable-parameters): input parsing and iterative deepening stages are sequentially independent; both strings come from the template
+    // NOLINTNEXTLINE(readability-function-cognitive-complexity,bugprone-easily-swappable-parameters): input parsing and branch-and-bound stages are sequentially independent; both strings come from the template
     [[nodiscard]] auto find_min_step(const std::string& board_text, const std::string& hand_text) -> int {
         memo.init(initial_memo_capacity);
 
