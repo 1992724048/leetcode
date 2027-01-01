@@ -29,7 +29,6 @@ constexpr int alphabet_size = 26;
 constexpr std::size_t popcount_table_size = 256;
 constexpr std::uint32_t byte_mask = 0xFFU;
 constexpr std::uint64_t guard_bits = 0x8080808080808080ULL;
-constexpr int block_bytes = 16;
 constexpr int hash_table_size = 256;
 constexpr int dedupe_table_size = 128;
 constexpr std::uint32_t hash_multiplier = 2654435761U;
@@ -40,12 +39,9 @@ constexpr std::uint32_t hash_mask8 = 255U;
 constexpr std::uint32_t hash_mask7 = 127U;
 constexpr unsigned int profile_hash_shift = 57U;
 constexpr std::uint16_t empty_slot = 0xFFFFU;
-constexpr int small_memo_limit = 512;
 constexpr int subset_refine_trigger = 600;
 constexpr int weighted_refine_trigger = 1500;
 constexpr int cover_accum_capacity = 64;
-constexpr int slot_bulk_int = (alphabet_size / 4) * 4;
-constexpr int slot_bulk_short = (alphabet_size / 8) * 8;
 constexpr int ratio_scale = 256;
 constexpr double water_fill_huge = 1e100;
 constexpr double water_fill_epsilon = 1e-12;
@@ -137,6 +133,12 @@ auto store_vector(const __m128i& source, void* target) -> void {
 
 #endif
 
+#if STICKERS_HAS_SSE2
+constexpr int block_bytes = 16;
+constexpr int small_memo_limit = 512;
+constexpr int slot_bulk_int = (alphabet_size / 4) * 4;
+constexpr int slot_bulk_short = (alphabet_size / 8) * 8;
+
 auto compiler_barrier(const void* pointer) -> void {
 #if defined(__clang__) || defined(__GNUC__)
     asm volatile("" : : "r"(pointer) : "memory");
@@ -145,7 +147,6 @@ auto compiler_barrier(const void* pointer) -> void {
 #endif
 }
 
-#if STICKERS_HAS_SSE2
 template <std::size_t Size>
 auto fill_block(void* target, const __m128i value) -> void {
     auto* bytes = static_cast<unsigned char*>(target);
@@ -337,7 +338,8 @@ struct DistinctSolver {
         int sum_weights = 0;
         int value = 0;
         int ratio = 0;
-        FixedArray<int, max_letters> weights;
+        // Zero-padded across every letter lane: water-filling only fills [0, letter_count), the rest must read zero.
+        FixedArray<int, max_letters> weights{};
     };
 
     static constexpr int max_pool = max_bound_sets + (2 * max_value) + max_weighted_sets + 4;
@@ -1386,18 +1388,3 @@ public:
         return solve_general(stickers, shape);
     }
 };
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
