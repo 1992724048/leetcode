@@ -95,7 +95,7 @@ private:
         }
 
         // Only two insertion kinds matter: extending an existing same-colored group, or
-        // splitting a pair of another color (an isolated ball in an empty gap is never needed).
+        // splitting a pair of another color (even with a color not on the board yet).
         int best = impossible;
         const std::size_t length = board.size();
         for (int color = 0; color < color_count; ++color) {
@@ -105,11 +105,10 @@ private:
             }
 
             const char ball = colors.at(slot);
-            const bool on_board = board.find(ball) != std::string::npos;
             for (std::size_t position = 0; position < length; ++position) {
                 const bool group_start = board[position] == ball && (position == 0 || board[position - 1] != ball);
                 const bool splits_pair = position > 0 && board[position] == board[position - 1] && board[position] != ball;
-                if (!group_start && !(splits_pair && on_board)) {
+                if (!group_start && !splits_pair) {
                     continue;
                 }
 
