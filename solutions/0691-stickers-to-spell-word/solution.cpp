@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -140,11 +141,8 @@ constexpr int slot_bulk_int = (alphabet_size / 4) * 4;
 constexpr int slot_bulk_short = (alphabet_size / 8) * 8;
 
 auto compiler_barrier(const void* pointer) -> void {
-#if defined(__clang__) || defined(__GNUC__)
-    asm volatile("" : : "r"(pointer) : "memory");
-#else
     static_cast<void>(pointer);
-#endif
+    std::atomic_signal_fence(std::memory_order_seq_cst);
 }
 
 template <std::size_t Size>
