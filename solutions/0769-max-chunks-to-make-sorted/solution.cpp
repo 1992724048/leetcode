@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cstddef>
+#include <utility>
 #include <vector>
 
 class Solution {
@@ -9,7 +10,7 @@ public:
         int prefix_max = -1;
         for (std::size_t index = 0; index < arr.size(); ++index) {
             prefix_max = std::max(prefix_max, arr[index]);
-            if (prefix_max == static_cast<int>(index)) {
+            if (std::cmp_equal(prefix_max, index)) {
                 ++chunks;
             }
         }

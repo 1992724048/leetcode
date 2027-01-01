@@ -19,7 +19,7 @@ auto make_largest(const std::string_view text) -> std::string {
         }
     }
 
-    std::sort(parts.begin(), parts.end(), [](const std::string& left, const std::string& right) -> bool {
+    std::ranges::sort(parts, [](const std::string& left, const std::string& right) -> bool {
         return left > right;
     });
 

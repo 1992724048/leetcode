@@ -13,7 +13,7 @@ public:
 
         int swaps = 0;
         for (std::size_t seat = 0; seat < seat_count; seat += 2) {
-            const int partner = row[seat] ^ 1;
+            const int partner = static_cast<int>(static_cast<unsigned int>(row[seat]) ^ 1U);
             if (row[seat + 1] == partner) {
                 continue;
             }

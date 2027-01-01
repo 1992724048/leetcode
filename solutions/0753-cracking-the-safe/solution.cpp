@@ -15,7 +15,7 @@ public:
 
         std::vector<std::size_t> next_digit(prefix_count, 0);
         std::vector<std::pair<std::size_t, int>> stack;
-        stack.reserve(prefix_count * digits + 1);
+        stack.reserve((prefix_count * digits) + 1);
         stack.emplace_back(0, -1);
 
         std::string reversed_digits;
@@ -26,7 +26,7 @@ public:
             if (next_digit[node] < digits) {
                 const std::size_t digit = next_digit[node];
                 ++next_digit[node];
-                const std::size_t next_node = (node * digits + digit) % prefix_count;
+                const std::size_t next_node = ((node * digits) + digit) % prefix_count;
                 stack.emplace_back(next_node, static_cast<int>(digit));
             } else {
                 stack.pop_back();
@@ -36,7 +36,7 @@ public:
             }
         }
 
-        std::reverse(reversed_digits.begin(), reversed_digits.end());
+        std::ranges::reverse(reversed_digits);
         return std::string(static_cast<std::size_t>(digit_count - 1), '0') + reversed_digits;
     }
 };

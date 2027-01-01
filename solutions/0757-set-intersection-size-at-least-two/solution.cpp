@@ -4,7 +4,7 @@
 class Solution {
 public:
     auto intersectionSizeTwo(std::vector<std::vector<int>>& intervals) -> int {  // NOLINT(readability-convert-member-functions-to-static): LeetCode template requires a non-static member function
-        std::sort(intervals.begin(), intervals.end(), [](const std::vector<int>& left, const std::vector<int>& right) -> bool {
+        std::ranges::sort(intervals, [](const std::vector<int>& left, const std::vector<int>& right) -> bool {
             if (left[1] != right[1]) {
                 return left[1] < right[1];
             }

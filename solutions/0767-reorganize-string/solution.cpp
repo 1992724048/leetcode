@@ -11,14 +11,15 @@ public:
         constexpr std::size_t alphabet_size = 26;
         std::array<int, alphabet_size> counts{};
         for (const char letter : text) {
-            ++counts[static_cast<std::size_t>(letter - 'a')];
+            ++counts.at(static_cast<std::size_t>(letter - 'a'));
         }
 
         using HeapEntry = std::pair<int, char>;
         std::priority_queue<HeapEntry> heap;
         for (std::size_t letter = 0; letter < alphabet_size; ++letter) {
-            if (counts[letter] > 0) {
-                heap.emplace(counts[letter], static_cast<char>('a' + static_cast<int>(letter)));
+            const int count = counts.at(letter);
+            if (count > 0) {
+                heap.emplace(count, static_cast<char>('a' + static_cast<int>(letter)));
             }
         }
 

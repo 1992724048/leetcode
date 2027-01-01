@@ -39,7 +39,7 @@ auto multiply_terms(const std::string_view left, const std::string_view right) -
     std::vector<std::string> right_variables = split_term(right);
     std::vector<std::string> merged;
     merged.reserve(left_variables.size() + right_variables.size());
-    std::merge(left_variables.begin(), left_variables.end(), right_variables.begin(), right_variables.end(), std::back_inserter(merged));
+    std::ranges::merge(left_variables, right_variables, std::back_inserter(merged));
 
     std::string key;
     for (std::size_t index = 0; index < merged.size(); ++index) {
@@ -51,7 +51,7 @@ auto multiply_terms(const std::string_view left, const std::string_view right) -
     return key;
 }
 
-auto multiply_polynomials(const Polynomial& left, const Polynomial& right) -> Polynomial {
+auto multiply_polynomials(const Polynomial& left, const Polynomial& right) -> Polynomial {  // NOLINT(bugprone-easily-swappable-parameters): 多项式乘法可交换，左右参数互换结果相同
     Polynomial product;
     for (const auto& [left_term, left_coefficient] : left) {
         for (const auto& [right_term, right_coefficient] : right) {
@@ -184,7 +184,7 @@ public:
             }
         }
 
-        std::sort(terms.begin(), terms.end(), [](const std::pair<std::string, long long>& left, const std::pair<std::string, long long>& right) -> bool {
+        std::ranges::sort(terms, [](const std::pair<std::string, long long>& left, const std::pair<std::string, long long>& right) -> bool {
             const int left_degree = term_degree(left.first);
             const int right_degree = term_degree(right.first);
             if (left_degree != right_degree) {

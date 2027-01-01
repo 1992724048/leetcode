@@ -21,14 +21,14 @@ auto extend_row(const std::string& row, std::string& next_row, const std::size_t
 
     const auto left = static_cast<std::size_t>(row[position] - 'A');
     const auto right = static_cast<std::size_t>(row[position + 1] - 'A');
-    std::uint8_t mask = tops[left][right];
-    while (mask != 0) {
-        const int letter = std::countr_zero(mask);
+    auto pending = static_cast<unsigned int>(tops[left][right]);  // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index): left/right 由字符域 'A'..'F' 映射，恒在 0..5
+    while (pending != 0U) {
+        const int letter = std::countr_zero(pending);
         next_row[position] = static_cast<char>('A' + letter);
         if (extend_row(row, next_row, position + 1, tops, failed)) {
             return true;
         }
-        mask = static_cast<std::uint8_t>(mask & (mask - 1));
+        pending &= pending - 1U;
     }
 
     return false;
@@ -60,7 +60,7 @@ public:
             const auto left = static_cast<std::size_t>(pattern[0] - 'A');
             const auto right = static_cast<std::size_t>(pattern[1] - 'A');
             const auto top_bit = static_cast<std::uint8_t>(1U << static_cast<unsigned int>(pattern[2] - 'A'));
-            tops[left][right] = static_cast<std::uint8_t>(tops[left][right] | top_bit);
+            tops[left][right] = static_cast<std::uint8_t>(tops[left][right] | top_bit);  // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index): left/right 由字符域 'A'..'F' 映射，恒在 0..5
         }
 
         std::unordered_set<std::string> failed;
