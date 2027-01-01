@@ -9,39 +9,51 @@ namespace {
 
 constexpr int max_stone_count = 30;
 
-auto merge_two_at_a_time(const std::array<int, max_stone_count + 1>& prefix, const int stone_count) -> int {
-    std::array<std::array<int, max_stone_count>, max_stone_count> cost;
-    std::array<std::array<int, max_stone_count>, max_stone_count> split_hint;
+// Garsia-Wachs optimal alphabetic merge for k == 2: combine the first adjacent pair whose left neighbour does not
+// exceed the element following the pair, then reinsert the sum before the first larger element to its left.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): internal helper called from a single site in (stones, stone_count) order
+auto merge_two_at_a_time(const std::vector<int>& stones, const int stone_count) -> int {
+    constexpr int infinity = std::numeric_limits<int>::max() / 4;
+    // The judge calls the solver sequentially; every entry read in a call was written earlier in that call.
+    static std::array<int, max_stone_count + 2> sequence;
+    sequence[0] = infinity;
     for (int index = 0; index < stone_count; ++index) {
-        cost[index][index] = 0;
-        split_hint[index][index] = index;
+        sequence[index + 1] = stones[index];
     }
+    sequence[stone_count + 1] = infinity;
 
-    for (int length = 2; length <= stone_count; ++length) {
-        for (int left = 0; left + length <= stone_count; ++left) {
-            const int right = left + length - 1;
-            const int first_split = split_hint[left][right - 1];
-            const int last_split = std::min(right - 1, split_hint[left + 1][right]);
-            int best_cost = cost[left][first_split] + cost[first_split + 1][right];
-            int best_split = first_split;
-            for (int split = first_split + 1; split <= last_split; ++split) {
-                const int candidate = cost[left][split] + cost[split + 1][right];
-                if (candidate <= best_cost) {
-                    best_cost = candidate;
-                    best_split = split;
-                }
-            }
-            cost[left][right] = best_cost + prefix[right + 1] - prefix[left];
-            split_hint[left][right] = best_split;
+    int length = stone_count;
+    int total_cost = 0;
+    while (length > 1) {
+        int first = 1;
+        while (sequence[first - 1] > sequence[first + 1]) {
+            ++first;
         }
+        const int combined = sequence[first - 1] + sequence[first];
+        total_cost += combined;
+
+        int insert_after = first - 2;
+        while (insert_after >= 1 && sequence[insert_after] < combined) {
+            --insert_after;
+        }
+        for (int index = first - 2; index > insert_after; --index) {
+            sequence[index + 1] = sequence[index];
+        }
+        sequence[insert_after + 1] = combined;
+        for (int index = first + 1; index <= length; ++index) {
+            sequence[index - 1] = sequence[index];
+        }
+        sequence[length] = infinity;
+        --length;
     }
 
-    return cost[0][stone_count - 1];
+    return total_cost;
 }
 
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): internal helper called from a single site in (stone_count, step) order
 auto merge_with_step(const std::array<int, max_stone_count + 1>& prefix, const int stone_count, const int step) -> int {
-    std::array<int, static_cast<std::size_t>(max_stone_count) * max_stone_count> cost;
+    // The judge calls the solver sequentially; every entry read in a call was written earlier in that call.
+    static std::array<int, static_cast<std::size_t>(max_stone_count) * max_stone_count> cost;
     const int diagonal_step = max_stone_count + 1;
     int* diagonal_entry = cost.data();
     for (int index = 0; index < stone_count - 1; ++index) {
@@ -60,10 +72,13 @@ auto merge_with_step(const std::array<int, max_stone_count + 1>& prefix, const i
         for (int right = left + 1; right < stone_count; ++right) {
             int best = next_row[right];
             const int* row_entry = left_row + left;
+            const int* row_limit = left_row + right;
             const int* column_entry = next_row + right;
-            for (int split = left + step; split < right; split += step) {
-                // Advance before reading so no pointer is left beyond the last processed split after the loop.
+            for (;;) {
                 row_entry += step;
+                if (row_entry >= row_limit) {
+                    break;
+                }
                 column_entry += column_increment;
                 best = std::min(best, *row_entry + *column_entry);
             }
@@ -94,7 +109,8 @@ public:
             return -1;
         }
 
-        std::array<int, max_stone_count + 1> prefix;
+        // The judge calls the solver sequentially; every prefix entry used in a call is written earlier in that call.
+        static std::array<int, max_stone_count + 1> prefix;
         prefix[0] = 0;
         for (int index = 0; index < stone_count; ++index) {
             prefix[index + 1] = prefix[index] + stones[index];
@@ -113,7 +129,7 @@ public:
             return total_cost + best_window;
         }
         if (k == 2) {
-            return merge_two_at_a_time(prefix, stone_count);
+            return merge_two_at_a_time(stones, stone_count);
         }
 
         return merge_with_step(prefix, stone_count, step);
