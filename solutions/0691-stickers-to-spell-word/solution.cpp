@@ -7,7 +7,7 @@
 namespace {
 
 constexpr std::size_t alphabet_size = 26;
-constexpr int unreachable = 1000;
+constexpr int unreachable_distance = 1000;
 
 using LetterCounts = std::array<int, alphabet_size>;
 
@@ -34,10 +34,10 @@ public:
             sticker_counts.push_back(build_letter_counts(sticker));
         }
 
-        std::vector<int> min_stickers(state_count, unreachable);
+        std::vector<int> min_stickers(state_count, unreachable_distance);
         min_stickers[0] = 0;
         for (std::size_t mask = 0; mask + 1 < state_count; ++mask) {
-            if (min_stickers[mask] == unreachable) {
+            if (min_stickers[mask] == unreachable_distance) {
                 continue;
             }
 
@@ -71,6 +71,6 @@ public:
         }
 
         const int answer = min_stickers[state_count - 1];
-        return answer == unreachable ? -1 : answer;
+        return answer == unreachable_distance ? -1 : answer;
     }
 };
