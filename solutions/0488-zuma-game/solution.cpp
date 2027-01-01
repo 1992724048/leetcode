@@ -1,22 +1,15 @@
-// LeetCode 提交要求单文件，本题解法无法物理拆分（题面固定单一 Solution 类，全部辅助实现
-// 需与提交文件同处一文件），文件超过工程 ~800 行阈值属单文件提交约束下的正当例外。
-// 定长容量与位打包均由题面约束 board <= 16、hand <= 5 推导：插入后棋盘长度 <= 21、
-// 游程数 <= 21，因此游程数组 24 槽足够，手牌计数每色 3 bit（0..5），规范键由
-// low/high 两组游程 nibble（4 bit/游程，最多 5 个高位 nibble 共 20 bit）加 20 bit meta
-// 组成，40 bit 键与 24 bit 值位宽充足且互不重叠。
 #include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
-
 
 namespace {
 
 constexpr int color_count = 5;
 constexpr int impossible = 1000000000;
-constexpr unsigned char unset_label = 255;
 constexpr int max_run_slots = 24;
 constexpr int single_removal_limit = 5;
 constexpr int mask_bit_capacity = 32;
@@ -24,10 +17,17 @@ constexpr int memo_lower_bound_flag = 8;
 constexpr std::uint32_t hand_count_mask = 7U;
 constexpr unsigned hand_color_slots = 0x1249U;  // bits 0,3,6,9,12: one per 3-bit hand counter
 constexpr unsigned hand_bits_per_color = 3U;
-constexpr int low_run_capacity = 16;
-constexpr unsigned run_bits_per_symbol = 4U;
-constexpr std::uint64_t run_symbol_mask = 0xFULL;
 constexpr std::size_t initial_memo_capacity = 1024;
+constexpr int pack_first_word_runs = 8;
+constexpr int pack_second_word_runs = 16;
+constexpr unsigned nibble_bits = 4U;
+constexpr unsigned pack_half_shift = 32U;
+constexpr std::uint64_t gather_mask_low_bytes = 0x00FF00FF00FF00FFULL;
+constexpr std::uint64_t gather_mask_low_words = 0x0000FFFF0000FFFFULL;
+constexpr std::uint64_t gather_mask_low_dwords = 0x00000000FFFFFFFFULL;
+constexpr unsigned gather_shift_nibble = 4U;
+constexpr unsigned gather_shift_byte = 8U;
+constexpr unsigned gather_shift_half = 16U;
 constexpr unsigned run_count_bits = 5U;
 constexpr unsigned meta_shift = 20U;
 constexpr unsigned value_shift = 40U;
@@ -181,9 +181,7 @@ inline void remove_run_cascade(Board& board, int run_index, std::array<int, colo
     if (delta != nullptr) {
         arr_at(*delta, sym_color(board_sym(board, run_index))) -= 2;
     }
-    for (int index = run_index; index + 1 < board.count; ++index) {
-        set_board_sym(board, index, board_sym(board, index + 1));
-    }
+    std::memmove(board.sym.data() + run_index, board.sym.data() + run_index + 1, static_cast<std::size_t>(board.count - run_index - 1));
     shift_masks_down(board, run_index);
     --board.count;
 
@@ -200,9 +198,7 @@ inline void remove_run_cascade(Board& board, int run_index, std::array<int, colo
         const unsigned right_bit = static_cast<unsigned>(right_sym) & 1U;
         if ((left_bit | right_bit) == 0U) {
             set_board_sym(board, split - 1, make_sym(left_color, 2));
-            for (int index = split; index + 1 < board.count; ++index) {
-                set_board_sym(board, index, board_sym(board, index + 1));
-            }
+            std::memmove(board.sym.data() + split, board.sym.data() + split + 1, static_cast<std::size_t>(board.count - split - 1));
             shift_masks_down(board, split);
             board.pair_mask |= 1U << static_cast<unsigned>(split - 1);
             --board.count;
@@ -212,9 +208,7 @@ inline void remove_run_cascade(Board& board, int run_index, std::array<int, colo
         if (delta != nullptr) {
             arr_at(*delta, left_color) -= static_cast<int>(2U + left_bit + right_bit);
         }
-        for (int index = split - 1; index + 2 < board.count; ++index) {
-            set_board_sym(board, index, board_sym(board, index + 2));
-        }
+        std::memmove(board.sym.data() + split - 1, board.sym.data() + split + 1, static_cast<std::size_t>(board.count - split - 1));
         shift_masks_down_two(board, split - 1);
         board.count -= 2;
         --split;
@@ -233,11 +227,10 @@ inline void split_pair(Board& board, int run_index, int new_color) {
     const unsigned trailing_bit = single_bit(run_index + 2);
     for (int color = 0; color < color_count; ++color) {
         const unsigned mask = arr_at(board.color_masks, color);
-        unsigned shifted = (mask & keep_low) | ((mask & keep_high) << 2U);
-        shifted |= (color == pair_color) ? (pair_bit | trailing_bit) : 0U;
-        shifted |= (color == new_color) ? middle_bit : 0U;
-        arr_at(board.color_masks, color) = shifted;
+        arr_at(board.color_masks, color) = (mask & keep_low) | ((mask & keep_high) << 2U);
     }
+    arr_at(board.color_masks, pair_color) |= pair_bit | trailing_bit;
+    arr_at(board.color_masks, new_color) |= middle_bit;
     board.pair_mask = (board.pair_mask & keep_low) | ((board.pair_mask & keep_high) << 2U);
     set_board_sym(board, run_index, make_sym(pair_color, 1));
     set_board_sym(board, run_index + 1, make_sym(new_color, 1));
@@ -313,11 +306,12 @@ inline void decode_two_colors(std::uint32_t hand_packed, int& first, int& second
 //    such dependencies is impossible.
 // Ranges enclosed between consecutive runs of such a color are checked recursively.
 // NOLINTNEXTLINE(readability-function-cognitive-complexity): recursive dependency scan keeps per-segment state local to stay allocation free
-[[nodiscard]] auto segment_impossible(const Board& board, int start, int end, std::uint32_t hand_packed) -> bool {
+[[nodiscard]] auto segment_impossible(const Board& board, int start, int end, std::uint32_t hand_packed, const std::array<int, color_count>* known_counts = nullptr) -> bool {
     if (start >= end) {
         return false;
     }
     const unsigned range = run_range_mask(start, end - 1);
+    const bool use_known = known_counts != nullptr && start == 0 && end == board.count;
     std::array<int, color_count> segment_counts{};
     std::array<int, color_count> first{};
     std::array<int, color_count> last{};
@@ -330,7 +324,9 @@ inline void decode_two_colors(std::uint32_t hand_packed, int& first, int& second
         if (bits == 0U) {
             continue;
         }
-        arr_at(segment_counts, color) = std::popcount(bits) + std::popcount(bits & board.pair_mask);
+        arr_at(segment_counts, color) = use_known
+            ? arr_at(*known_counts, color)
+            : (std::popcount(bits) + std::popcount(bits & board.pair_mask));
         arr_at(first, color) = std::countr_zero(bits);
         arr_at(last, color) = std::bit_width(bits) - 1;
     }
@@ -443,30 +439,36 @@ struct CascadePath {
 [[gnu::always_inline]]
 #endif
 [[nodiscard]] inline auto analyze_cascade(const Board& board, int run) -> CascadePath {
+    const int count = board.count;
+    const int max_layer = (run < count - 1 - run) ? run : (count - 1 - run);
+    const std::uint8_t* syms = board.sym.data() + run;
     int layer = 1;
-    for (;;) {
-        const int left = run - layer;
-        const int right = run + layer;
-        if (left < 0 || right >= board.count) {
+    while (layer <= max_layer) {
+        const unsigned left_sym = syms[-layer];
+        const unsigned right_sym = syms[layer];
+        if (((left_sym ^ right_sym) >> 1U) != 0U) {
             return {.merge_layer = -1, .removed_layers = layer - 1};
         }
-        const std::uint8_t left_sym = board_sym(board, left);
-        const std::uint8_t right_sym = board_sym(board, right);
-        if (sym_color(left_sym) != sym_color(right_sym)) {
-            return {.merge_layer = -1, .removed_layers = layer - 1};
-        }
-        if ((static_cast<unsigned>(left_sym | right_sym) & 1U) == 0U) {
+        if (((left_sym | right_sym) & 1U) == 0U) {
             return {.merge_layer = layer, .removed_layers = layer - 1};
         }
         ++layer;
     }
+    return {.merge_layer = -1, .removed_layers = layer - 1};
 }
 
 // Even run count: only extending a pair can lead to an odd child. Returns 0 when no
 // move clears the board within the two remaining insertions.
+[[nodiscard]] inline auto pair_syms_ok(std::uint8_t left_sym, std::uint8_t right_sym) -> bool {
+    return sym_color(left_sym) == sym_color(right_sym)
+        && (static_cast<unsigned>(left_sym | right_sym) & 1U) != 0U;
+}
+
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): single-pass even-board move geometry; candidate guards are disjoint and kept inline for hot-path speed
 [[nodiscard]] inline auto eval_hand2_even_moves(const Board& board, unsigned pair_mask, const std::array<unsigned, color_count>& color_masks, int first, int second) -> int {
     const int count = board.count;
     const int half = count / 2;
+    int outer_ok = -1;
     unsigned candidates = pair_mask & (arr_at(color_masks, first) | arr_at(color_masks, second));
     while (candidates != 0U) {
         const int run = std::countr_zero(candidates);
@@ -476,26 +478,51 @@ struct CascadePath {
         if (path.merge_layer >= 0) {
             continue;
         }
-        // Check the resulting child's middle run before building the child board.
         const int removed_layers = path.removed_layers;
-        const int removed_block = (2 * removed_layers) + 1;
-        const int child_middle = half - removed_layers - 1;
-        const int prefix_length = run - removed_layers;
-        const int parent_middle = (child_middle < prefix_length) ? child_middle : (child_middle + removed_block);
         const int remaining = (color == first) ? second : first;
-        const std::uint8_t middle_sym = board_sym(board, parent_middle);
+        int standard_count = 0;
+        int standard_center = 0;
+        int outer_count = 0;
+        if (run >= half) {
+            standard_center = half - removed_layers - 1;
+            const int right_space = run - half;
+            standard_count = (right_space < standard_center) ? right_space : standard_center;
+            const int outer_raw = count - 1 - run - removed_layers;
+            outer_count = (outer_raw > 0) ? outer_raw : 0;
+        } else {
+            standard_center = half + removed_layers;
+            standard_count = half - 1 - run;
+            outer_count = run - removed_layers;
+        }
+        const std::uint8_t middle_sym = board_sym(board, standard_center);
         if (sym_len1(middle_sym) || sym_color(middle_sym) != remaining) {
             continue;
         }
-        Board child = board;
-        remove_run_cascade(child, run);
-        if (can_clear_last(child, remaining)) {
+        if (outer_count > 0) {
+            if (outer_ok < 0) {
+                outer_ok = 0;
+                while (outer_ok < half
+                    && pair_syms_ok(board_sym(board, outer_ok), board_sym(board, count - 1 - outer_ok))) {
+                    ++outer_ok;
+                }
+            }
+            if (outer_count > outer_ok) {
+                continue;
+            }
+        }
+        bool valid = true;
+        for (int offset = 1; offset <= standard_count; ++offset) {
+            if (!pair_syms_ok(board_sym(board, standard_center - offset), board_sym(board, standard_center + offset))) {
+                valid = false;
+                break;
+            }
+        }
+        if (valid) {
             return 2;
         }
     }
     return 0;
 }
-
 struct MiddlePairAnalysis {
     bool color_mismatch = false;
     int bad_length_pairs = 0;
@@ -506,15 +533,15 @@ struct MiddlePairAnalysis {
 [[nodiscard]] inline auto analyze_middle_pairs(const Board& board, int middle) -> MiddlePairAnalysis {
     MiddlePairAnalysis info;
     for (int offset = 1; offset <= middle; ++offset) {
-        const std::uint8_t left_sym = board_sym(board, middle - offset);
-        const std::uint8_t right_sym = board_sym(board, middle + offset);
-        if (sym_color(left_sym) != sym_color(right_sym)) {
+        const unsigned left_sym = board_sym(board, middle - offset);
+        const unsigned right_sym = board_sym(board, middle + offset);
+        if (((left_sym ^ right_sym) >> 1U) != 0U) {
             info.color_mismatch = true;
             break;
         }
-        if ((static_cast<unsigned>(left_sym | right_sym) & 1U) == 0U) {
+        if (((left_sym | right_sym) & 1U) == 0U) {
             ++info.bad_length_pairs;
-            info.bad_pair_color = sym_color(left_sym);
+            info.bad_pair_color = static_cast<int>(left_sym >> 1U);
         }
     }
     return info;
@@ -710,33 +737,60 @@ struct MiddlePairAnalysis {
 }
 
 // Fast structural evaluator for a two-ball hand with colors first/second (answer 1
-// already ruled out and hand_possible_counts holds).
+// already ruled out by the caller).
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): dispatch over the disjoint two-ball move families kept inline for hot-path speed
 [[nodiscard]] inline auto eval_hand2_fast(const Board& board, int first, int second) -> int {
     const int count = board.count;
     const unsigned pair_mask = board.pair_mask;
     const std::array<unsigned, color_count>& color_masks = board.color_masks;
 
+    const unsigned hand_pair_mask = pair_mask & (arr_at(color_masks, first) | arr_at(color_masks, second));
     if (count % 2 == 0) {
+        if (hand_pair_mask == 0U) {
+            return impossible;
+        }
         const int even_result = eval_hand2_even_moves(board, pair_mask, color_masks, first, second);
         return (even_result != 0) ? even_result : impossible;
     }
 
     const int middle = count / 2;
     const std::uint8_t middle_sym = board_sym(board, middle);
-    const MiddlePairAnalysis info = analyze_middle_pairs(board, middle);
-    if (!info.color_mismatch) {
-        const int single_result = eval_single_extensions(middle_sym, info, first, second);
-        if (single_result != 0) {
-            return single_result;
+    const int middle_color = sym_color(middle_sym);
+    if (middle_color == first || middle_color == second) {
+        const MiddlePairAnalysis info = analyze_middle_pairs(board, middle);
+        if (!info.color_mismatch) {
+            const int single_result = eval_single_extensions(middle_sym, info, first, second);
+            if (single_result != 0) {
+                return single_result;
+            }
         }
     }
-    const int merge_result = eval_hand2_merge_moves(board, pair_mask, color_masks, first, second);
-    if (merge_result != 0) {
-        return merge_result;
+    if (hand_pair_mask != 0U) {
+        const int merge_result = eval_hand2_merge_moves(board, pair_mask, color_masks, first, second);
+        if (merge_result != 0) {
+            return merge_result;
+        }
     }
-    const int split_result = eval_hand2_split_moves(board, first, second, middle, pair_mask, color_masks);
-    if (split_result != 0) {
-        return split_result;
+    bool split_candidate = false;
+    if (middle > 0) {
+        const std::uint8_t left_sym = board_sym(board, middle - 1);
+        if (!sym_len1(left_sym)) {
+            const int left_color = sym_color(left_sym);
+            split_candidate = (left_color == first || left_color == second);
+        }
+    }
+    if (!split_candidate && middle + 1 < count) {
+        const std::uint8_t right_sym = board_sym(board, middle + 1);
+        if (!sym_len1(right_sym)) {
+            const int right_color = sym_color(right_sym);
+            split_candidate = (right_color == first || right_color == second);
+        }
+    }
+    if (split_candidate) {
+        const int split_result = eval_hand2_split_moves(board, first, second, middle, pair_mask, color_masks);
+        if (split_result != 0) {
+            return split_result;
+        }
     }
     return impossible;
 }
@@ -838,118 +892,43 @@ struct Packed {
     std::uint64_t high_bits = 0;
 };
 
-struct CanonState {
-    Board board;
-    Packed packed;
-    std::uint32_t hand_packed = 0;
-};
+[[nodiscard]] inline auto gather_nibbles(std::uint64_t word) -> std::uint64_t {
+    std::uint64_t value = (word | (word >> gather_shift_nibble)) & gather_mask_low_bytes;
+    value = (value | (value >> gather_shift_byte)) & gather_mask_low_words;
+    return (value | (value >> gather_shift_half)) & gather_mask_low_dwords;
+}
 
-struct Canonizer {
-    template <bool Reverse>
-    [[nodiscard]] auto pack_direction(const Board& board, const std::array<unsigned char, color_count>& raw_hand, Packed& out_packed) -> std::uint32_t {
-        std::array<unsigned char, color_count> map{};
-        map.fill(unset_label);
-        std::array<unsigned char, color_count> off{};
-        std::uint64_t low_bits = 0;
-        std::uint64_t high_bits = 0;
-        unsigned next_label = 0;
-        const int count = board.count;
-        const int low_count = (count < low_run_capacity) ? count : low_run_capacity;
-        for (int position = 0; position < low_count; ++position) {
-            const int index = Reverse ? (count - 1 - position) : position;
-            const std::uint8_t sym = board_sym(board, index);
-            const int old_color = sym_color(sym);
-            unsigned label = arr_at(map, old_color);
-            if (label == unset_label) {
-                label = next_label;
-                ++next_label;
-                arr_at(map, old_color) = static_cast<unsigned char>(label);
-            }
-            const unsigned new_sym = (label << 1U) | (static_cast<unsigned>(sym) & 1U);
-            low_bits |= static_cast<std::uint64_t>(new_sym)
-                << (run_bits_per_symbol * static_cast<unsigned>(position));
+[[nodiscard]] inline auto pack_board_raw(const Board& board) -> Packed {
+    const int count = board.count;
+    std::uint64_t word0 = 0;
+    std::memcpy(&word0, board.sym.data(), pack_first_word_runs);
+    std::uint64_t low_bits = gather_nibbles(word0);
+    if (count <= pack_first_word_runs) {
+        if (count < pack_first_word_runs) {
+            low_bits &= (1ULL << (nibble_bits * static_cast<unsigned>(count))) - 1ULL;
         }
-        for (int position = low_count; position < count; ++position) {
-            const int index = Reverse ? (count - 1 - position) : position;
-            const std::uint8_t sym = board_sym(board, index);
-            const int old_color = sym_color(sym);
-            unsigned label = arr_at(map, old_color);
-            if (label == unset_label) {
-                label = next_label;
-                ++next_label;
-                arr_at(map, old_color) = static_cast<unsigned char>(label);
-            }
-            const unsigned new_sym = (label << 1U) | (static_cast<unsigned>(sym) & 1U);
-            high_bits |= static_cast<std::uint64_t>(new_sym)
-                << (run_bits_per_symbol * static_cast<unsigned>(position - low_run_capacity));
-        }
-        out_packed.low_bits = low_bits;
-        out_packed.high_bits = high_bits;
-
-        std::uint32_t hand_packed = 0;
-        int off_count = 0;
-        for (int color = 0; color < color_count; ++color) {
-            const unsigned label = arr_at(map, color);
-            if (label != unset_label) {
-                hand_packed |= static_cast<std::uint32_t>(arr_at(raw_hand, color)) << (hand_bits_per_color * label);
-            } else {
-                arr_at(off, off_count) = arr_at(raw_hand, color);
-                ++off_count;
-            }
-        }
-
-        for (int position = 1; position < off_count; ++position) {
-            const unsigned char value = arr_at(off, position);
-            int target = position - 1;
-            while (target >= 0 && arr_at(off, target) < value) {
-                arr_at(off, target + 1) = arr_at(off, target);
-                --target;
-            }
-            arr_at(off, target + 1) = value;
-        }
-
-        for (int position = 0; position < off_count; ++position) {
-            hand_packed |= static_cast<std::uint32_t>(arr_at(off, position))
-                << (hand_bits_per_color * (next_label + static_cast<unsigned>(position)));
-        }
-
-        return hand_packed;
+        return {.low_bits = low_bits, .high_bits = 0};
     }
-
-    [[nodiscard]] auto canonicalize(const Board& board, std::uint32_t raw_hand_packed) -> CanonState {
-        std::array<unsigned char, color_count> raw_hand{};
-        for (int color = 0; color < color_count; ++color) {
-            arr_at(raw_hand, color) = static_cast<unsigned char>(hand_amount(raw_hand_packed, color));
+    std::uint64_t word1 = 0;
+    std::memcpy(&word1, board.sym.data() + pack_first_word_runs, pack_first_word_runs);
+    low_bits |= gather_nibbles(word1) << pack_half_shift;
+    if (count <= pack_second_word_runs) {
+        if (count < pack_second_word_runs) {
+            low_bits &= (1ULL << (nibble_bits * static_cast<unsigned>(count))) - 1ULL;
         }
-
-        Packed forward_packed;
-        Packed reverse_packed;
-        const std::uint32_t forward_hand = pack_direction<false>(board, raw_hand, forward_packed);
-        const std::uint32_t reverse_hand = pack_direction<true>(board, raw_hand, reverse_packed);
-
-        const bool reverse_wins = (reverse_packed.high_bits < forward_packed.high_bits)
-            || (reverse_packed.high_bits == forward_packed.high_bits && reverse_packed.low_bits < forward_packed.low_bits)
-            || (reverse_packed.high_bits == forward_packed.high_bits && reverse_packed.low_bits == forward_packed.low_bits
-                && reverse_hand < forward_hand);
-
-        CanonState result;
-        result.hand_packed = reverse_wins ? reverse_hand : forward_hand;
-        result.packed = reverse_wins ? reverse_packed : forward_packed;
-        result.board.count = board.count;
-        for (int position = 0; position < board.count; ++position) {
-            const std::uint8_t sym = (position < low_run_capacity)
-                ? static_cast<std::uint8_t>((result.packed.low_bits
-                    >> (run_bits_per_symbol * static_cast<unsigned>(position))) & run_symbol_mask)
-                : static_cast<std::uint8_t>((result.packed.high_bits
-                    >> (run_bits_per_symbol * static_cast<unsigned>(position - low_run_capacity))) & run_symbol_mask);
-            set_board_run(result.board, position, sym);
-        }
-        return result;
+        return {.low_bits = low_bits, .high_bits = 0};
     }
-};
+    std::uint64_t word2 = 0;
+    std::memcpy(&word2, board.sym.data() + pack_second_word_runs, pack_first_word_runs);
+    const std::uint64_t high_bits = gather_nibbles(word2)
+        & ((1ULL << (nibble_bits * static_cast<unsigned>(count - pack_second_word_runs))) - 1ULL);
+    return {.low_bits = low_bits, .high_bits = high_bits};
+}
 
 // key40 = packed.high_bits (20 bits: runs 16..20) | meta << 20, where meta is 20 bits:
 // low 5 bits run count (<= 21), next 15 bits hand counts (3 bits per color, 0..5).
+// Keys hold the board's raw forward run nibbles; no color relabeling is applied, so a
+// key match is always a true board match (it only affects the hit rate).
 // high_meta packs key40 in bits 0..39 and value+1 (1..15, 4 bits) in bits 40..43; 0 marks an empty slot
 // (valid states always have a non-empty board, hence a non-zero run count).
 struct MemoEntry {
@@ -1050,7 +1029,6 @@ class GameSolver {
 public:
     // NOLINTNEXTLINE(readability-function-cognitive-complexity,bugprone-easily-swappable-parameters): input parsing and branch-and-bound stages are sequentially independent; both strings come from the template
     [[nodiscard]] auto find_min_step(const std::string& board_text, const std::string& hand_text) -> int {
-        memo.init(initial_memo_capacity);
 
         std::array<unsigned char, color_count> raw_hand{};
         for (const char ball : hand_text) {
@@ -1131,26 +1109,24 @@ public:
         if (eval_budget2(board, hand_packed)) {
             return 2;
         }
-        {
-            std::array<int, color_count> initial_counts{};
-            for (int run = 0; run < board.count; ++run) {
-                const std::uint8_t run_sym = board_sym(board, run);
-                arr_at(initial_counts, sym_color(run_sym)) += sym_len(run_sym);
-            }
-            if (segment_impossible(board, 0, board.count, hand_packed)
-                || hand_budget_impossible(board, initial_counts, hand_packed)) {
-                return -1;
-            }
+        std::array<int, color_count> initial_counts{};
+        for (int run = 0; run < board.count; ++run) {
+            const std::uint8_t run_sym = board_sym(board, run);
+            arr_at(initial_counts, sym_color(run_sym)) += sym_len(run_sym);
+        }
+        if (segment_impossible(board, 0, board.count, hand_packed, &initial_counts)
+            || hand_budget_impossible(board, initial_counts, hand_packed)) {
+            return -1;
         }
 
-        const CanonState initial = canon.canonicalize(board, hand_packed);
-        const int answer = search_bounded(initial, total_hand, total_hand);
+        memo.init(initial_memo_capacity);
+        const int answer = search_bounded(board, hand_packed, total_hand, total_hand, initial_counts);
         return (answer >= impossible) ? -1 : answer;
     }
 
 private:
-    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): positional child state values come from a single call site
-    [[nodiscard]] auto search_child_value(const Board& child, std::uint32_t next_hand, int next_total, int child_bound, const std::array<int, color_count>& child_counts) -> int {
+    // NOLINTNEXTLINE(readability-function-cognitive-complexity,bugprone-easily-swappable-parameters): bounded child dispatch with positional values from one call site family
+    [[nodiscard]] auto search_child_value(const Board& child, std::uint32_t next_hand, int next_total, int child_bound, const std::array<int, color_count>& child_counts, int hand_first, int hand_second) -> int {
         if (child_bound <= 0) {
             return impossible;
         }
@@ -1161,13 +1137,7 @@ private:
             if (child_bound == 1) {
                 return impossible;
             }
-            if (!hand_possible_counts(child_counts, next_hand)) {
-                return impossible;
-            }
-            int first = 0;
-            int second = 0;
-            decode_two_colors(next_hand, first, second);
-            return (eval_hand2_fast(child, first, second) == 2) ? 2 : impossible;
+            return (eval_hand2_fast(child, hand_first, hand_second) == 2) ? 2 : impossible;
         }
         if (child_bound == 1) {
             return base_clear1(child, next_hand) ? 1 : impossible;
@@ -1178,23 +1148,35 @@ private:
             }
             return eval_budget2(child, next_hand, &child_counts) ? 2 : impossible;
         }
-        if (!hand_possible_counts(child_counts, next_hand)) {
+        bool needs_barrier_check = false;
+        for (int color = 0; color < color_count; ++color) {
+            const int count = arr_at(child_counts, color);
+            if (count == 0) {
+                continue;
+            }
+            const int total = count + hand_amount(next_hand, color);
+            if (total < 3) {
+                return impossible;
+            }
+            if (total <= single_removal_limit) {
+                const unsigned mask = arr_at(child.color_masks, color);
+                if ((mask & (mask - 1U)) != 0U) {
+                    needs_barrier_check = true;
+                }
+            }
+        }
+        if (needs_barrier_check
+            && (segment_impossible(child, 0, child.count, next_hand, &child_counts)
+                || hand_budget_impossible(child, child_counts, next_hand))) {
             return impossible;
         }
-        if (segment_impossible(child, 0, child.count, next_hand)
-            || hand_budget_impossible(child, child_counts, next_hand)) {
-            return impossible;
-        }
-        const CanonState child_state = canon.canonicalize(child, next_hand);
-        return search_bounded(child_state, next_total, child_bound);
+        return search_bounded(child, next_hand, next_total, child_bound, child_counts);
     }
 
     // Branch-and-bound search with a transposition table of exact values and proven
     // lower bounds; returns the exact minimum <= bound, or impossible when larger.
-    // NOLINTNEXTLINE(readability-function-cognitive-complexity,bugprone-easily-swappable-parameters): move bookkeeping kept in one hot loop for the transposition search; both ints are positional from one call site
-    [[nodiscard]] auto search_bounded(const CanonState& state, int hand_total_value, int bound) -> int {
-        const Board& board = state.board;
-        const std::uint32_t hand_packed = state.hand_packed;
+    // NOLINTNEXTLINE(readability-function-cognitive-complexity,bugprone-easily-swappable-parameters): move bookkeeping kept in one hot loop for the transposition search; positional state values come from one call site family
+    [[nodiscard]] auto search_bounded(const Board& board, std::uint32_t hand_packed, int hand_total_value, int bound, const std::array<int, color_count>& board_counts) -> int {
         if (bound < 3) {
             if (base_clear1(board, hand_packed)) {
                 return 1;
@@ -1205,9 +1187,10 @@ private:
             return eval_budget2(board, hand_packed) ? 2 : impossible;
         }
 
+        const Packed packed = pack_board_raw(board);
         const std::uint32_t meta = static_cast<std::uint32_t>(board.count) | (hand_packed << run_count_bits);
-        const std::uint64_t key40 = state.packed.high_bits | (static_cast<std::uint64_t>(meta) << meta_shift);
-        const int cached = memo.find(state.packed.low_bits, key40);
+        const std::uint64_t key40 = packed.high_bits | (static_cast<std::uint64_t>(meta) << meta_shift);
+        const int cached = memo.find(packed.low_bits, key40);
         if (cached >= 0) {
             if (cached < memo_lower_bound_flag) {
                 return (cached <= bound) ? cached : impossible;
@@ -1217,19 +1200,22 @@ private:
             }
         }
         if (base_clear1(board, hand_packed)) {
-            memo.store(state.packed.low_bits, key40, 1);
+            memo.store(packed.low_bits, key40, 1);
             return 1;
         }
 
         const int next_total = hand_total_value - 1;
         const unsigned pair_mask = board.pair_mask;
-        std::array<int, color_count> base_counts{};
+        const std::array<int, color_count>& base_counts = board_counts;
         unsigned extend_candidates = 0;
+        std::array<int, color_count> hint_first{};
+        std::array<int, color_count> hint_second{};
         for (int color = 0; color < color_count; ++color) {
-            const unsigned color_mask = arr_at(board.color_masks, color);
-            arr_at(base_counts, color) = std::popcount(color_mask) + std::popcount(color_mask & pair_mask);
             if (hand_amount(hand_packed, color) != 0) {
-                extend_candidates |= color_mask;
+                extend_candidates |= arr_at(board.color_masks, color);
+                if (next_total == 2) {
+                    decode_two_colors(hand_without(hand_packed, color), arr_at(hint_first, color), arr_at(hint_second, color));
+                }
             }
         }
 
@@ -1240,16 +1226,17 @@ private:
             len1_candidates &= len1_candidates - 1U;
             const std::uint8_t sym = board_sym(board, run);
             const int color = sym_color(sym);
-            Board child = board;
+            const std::uint32_t next_hand = hand_without(hand_packed, color);
             std::array<int, color_count> child_counts = base_counts;
-            set_board_sym(child, run, static_cast<std::uint8_t>(sym + 1U));
-            child.pair_mask |= 1U << static_cast<unsigned>(run);
             arr_at(child_counts, color) += 1;
             const int child_bound = (best - 2 < next_total) ? (best - 2) : next_total;
             if (child_bound <= 0) {
                 continue;
             }
-            const int child_value = search_child_value(child, hand_without(hand_packed, color), next_total, child_bound, child_counts);
+            Board child = board;
+            set_board_sym(child, run, static_cast<std::uint8_t>(sym + 1U));
+            child.pair_mask |= single_bit(run);
+            const int child_value = search_child_value(child, next_hand, next_total, child_bound, child_counts, arr_at(hint_first, color), arr_at(hint_second, color));
             if (child_value < impossible && child_value + 1 < best) {
                 best = child_value + 1;
             }
@@ -1264,20 +1251,23 @@ private:
             std::array<int, color_count> child_counts = base_counts;
             remove_run_cascade(child, run, &child_counts);
             if (child.count == 0) {
-                memo.store(state.packed.low_bits, key40, 1);
+                memo.store(packed.low_bits, key40, 1);
                 return 1;
             }
             const int child_bound = (best - 2 < next_total) ? (best - 2) : next_total;
             if (child_bound <= 0) {
                 continue;
             }
-            const int child_value = search_child_value(child, hand_without(hand_packed, color), next_total, child_bound, child_counts);
+            const int child_value = search_child_value(child, hand_without(hand_packed, color), next_total, child_bound, child_counts, arr_at(hint_first, color), arr_at(hint_second, color));
             if (child_value < impossible && child_value + 1 < best) {
                 best = child_value + 1;
             }
         }
 
-        unsigned split_runs = pair_mask;
+        // With three balls in hand a split leaves two insertions: the inserted single can
+        // only be cleared by two matching insertions, which restores the split pair, so a
+        // hand3 state never needs split moves (extend/clear moves cover all solutions).
+        unsigned split_runs = (hand_total_value == 3) ? 0U : pair_mask;
         while (split_runs != 0U) {
             const int run = std::countr_zero(split_runs);
             split_runs &= split_runs - 1U;
@@ -1286,15 +1276,16 @@ private:
                 if (other == color || hand_amount(hand_packed, other) == 0) {
                     continue;
                 }
-                Board child = board;
-                split_pair(child, run, other);
+                const std::uint32_t next_hand = hand_without(hand_packed, other);
                 std::array<int, color_count> child_counts = base_counts;
                 arr_at(child_counts, other) += 1;
                 const int child_bound = (best - 2 < next_total) ? (best - 2) : next_total;
                 if (child_bound <= 0) {
                     continue;
                 }
-                const int child_value = search_child_value(child, hand_without(hand_packed, other), next_total, child_bound, child_counts);
+                Board child = board;
+                split_pair(child, run, other);
+                const int child_value = search_child_value(child, next_hand, next_total, child_bound, child_counts, arr_at(hint_first, other), arr_at(hint_second, other));
                 if (child_value < impossible && child_value + 1 < best) {
                     best = child_value + 1;
                 }
@@ -1302,14 +1293,13 @@ private:
         }
 
         if (best <= bound) {
-            memo.store(state.packed.low_bits, key40, best);
+            memo.store(packed.low_bits, key40, best);
             return best;
         }
-        memo.store(state.packed.low_bits, key40, memo_lower_bound_flag + bound + 1);
+        memo.store(packed.low_bits, key40, memo_lower_bound_flag + bound + 1);
         return impossible;
     }
 
-    Canonizer canon;
     FlatMemo memo;
 };
 
