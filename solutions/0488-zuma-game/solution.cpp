@@ -1,9 +1,13 @@
-#include <algorithm>
+// LeetCode 提交要求单文件，本题解法无法物理拆分（题面固定单一 Solution 类，全部辅助实现
+// 需与提交文件同处一文件），文件超过工程 ~800 行阈值属单文件提交约束下的正当例外。
+// 定长容量与位打包均由题面约束 board <= 16、hand <= 5 推导：插入后棋盘长度 <= 21、
+// 游程数 <= 21，因此游程数组 24 槽足够，手牌计数每色 3 bit（0..5），规范键由
+// low/high 两组游程 nibble（4 bit/游程，最多 5 个高位 nibble 共 20 bit）加 20 bit meta
+// 组成，40 bit 键与 24 bit 值位宽充足且互不重叠。
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
-#include <string_view>
 #include <vector>
 
 namespace {
@@ -30,6 +34,8 @@ constexpr unsigned hash_shift_first = 30U;
 constexpr unsigned hash_shift_second = 27U;
 constexpr unsigned hash_shift_third = 31U;
 
+// Single unchecked access point for std::array elements (indices are validated by the
+// surrounding algorithm); keeps the hot path free of bounds-check branches.
 template <typename T, std::size_t Size>
 [[nodiscard]] inline auto arr_at(const std::array<T, Size>& arr, int index) -> const T& {
     return arr.data()[index];
@@ -58,6 +64,8 @@ template <typename T, std::size_t Size>
 }
 
 // Run symbol: 2 * color + length, so symbols are 1..10 and 0 marks padding.
+// max_run_slots = 24 covers at most 21 runs (board <= 16 after reductions plus <= 5
+// inserted balls, and a reduced board never has more runs than balls).
 struct Board {
     std::array<std::uint8_t, max_run_slots> sym{};
     int count = 0;
@@ -333,105 +341,32 @@ inline void decode_two_colors(std::uint32_t hand_packed, int& first, int& second
     return true;
 }
 
-// Fast structural evaluator for a two-ball hand (answer 1 already ruled out and
-// hand_possible_counts holds).
-// NOLINTNEXTLINE(readability-function-cognitive-complexity): branches mirror the three move kinds (extend single, extend pair, split pair) on one hot path
-[[nodiscard]] auto eval_hand2_fast(const Board& board, std::uint32_t hand_packed) -> int {
-    int first = 0;
-    int second = 0;
-    decode_two_colors(hand_packed, first, second);
-    const int count = board.count;
-
-    if (count % 2 == 0) {
-        for (int run = 0; run < count; ++run) {
-            const std::uint8_t sym = board_sym(board, run);
-            if (sym_len1(sym)) {
-                continue;
-            }
-            const int color = sym_color(sym);
-            if (color != first && color != second) {
-                continue;
-            }
-            const int remaining = (color == first) ? second : first;
-            int layer = 1;
-            bool merge_hit = false;
-            for (;;) {
-                const int left = run - layer;
-                const int right = run + layer;
-                if (left < 0 || right >= count) {
-                    break;
-                }
-                const std::uint8_t left_sym = board_sym(board, left);
-                const std::uint8_t right_sym = board_sym(board, right);
-                if (sym_color(left_sym) != sym_color(right_sym)) {
-                    break;
-                }
-                if (sym_len(left_sym) + sym_len(right_sym) < 3) {
-                    merge_hit = true;
-                    break;
-                }
-                ++layer;
-            }
-            if (merge_hit) {
-                continue;
-            }
-            Board child = board;
-            remove_run_cascade(child, run);
-            if (child.count == 0) {
-                return 1;
-            }
-            if (can_clear_last(child, remaining)) {
-                return 2;
-            }
+// First cascade layer whose symmetric neighbour pair would merge (both single runs),
+// or -1 when the cascade stops earlier (mismatched colors or board edge).
+[[nodiscard]] inline auto find_merge_layer(const Board& board, int run) -> int {
+    int layer = 1;
+    for (;;) {
+        const int left = run - layer;
+        const int right = run + layer;
+        if (left < 0 || right >= board.count) {
+            return -1;
         }
-        return impossible;
-    }
-
-    const int middle = count / 2;
-    const std::uint8_t middle_sym = board_sym(board, middle);
-    const bool middle_is_pair = !sym_len1(middle_sym);
-    const int middle_color = sym_color(middle_sym);
-
-    // Extending a single run can only matter for the middle run itself or for the
-    // single symmetric pair whose length sum is still short of 3.
-    bool color_mismatch = false;
-    int bad_length_pairs = 0;
-    int bad_pair_color = -1;
-    for (int offset = 1; offset <= middle; ++offset) {
-        const std::uint8_t left_sym = board_sym(board, middle - offset);
-        const std::uint8_t right_sym = board_sym(board, middle + offset);
+        const std::uint8_t left_sym = board_sym(board, left);
+        const std::uint8_t right_sym = board_sym(board, right);
         if (sym_color(left_sym) != sym_color(right_sym)) {
-            color_mismatch = true;
-            break;
+            return -1;
         }
         if (sym_len(left_sym) + sym_len(right_sym) < 3) {
-            ++bad_length_pairs;
-            bad_pair_color = sym_color(left_sym);
+            return layer;
         }
+        ++layer;
     }
-    if (!color_mismatch) {
-        if (middle_is_pair && bad_length_pairs == 0 && (middle_color == first || middle_color == second)) {
-            return 1;
-        }
-        if (sym_len1(middle_sym) && first == second && first == middle_color && bad_length_pairs == 0) {
-            return 2;
-        }
-        if (middle_is_pair && bad_length_pairs == 1) {
-            bool extend_fixes_pair = false;
-            if (first == second) {
-                extend_fixes_pair = (first == middle_color && bad_pair_color == first);
-            } else {
-                extend_fixes_pair = (first == middle_color && bad_pair_color == second)
-                    || (second == middle_color && bad_pair_color == first);
-            }
-            if (extend_fixes_pair) {
-                return 2;
-            }
-        }
-    }
+}
 
-    // Extending a pair removes it; an odd child only survives when the cascade merges
-    // two single runs.
+// Even run count: only extending a pair can lead to an odd child. Returns 0 when no
+// move clears the board within the two remaining insertions.
+[[nodiscard]] inline auto eval_hand2_even_moves(const Board& board, int first, int second) -> int {
+    const int count = board.count;
     for (int run = 0; run < count; ++run) {
         const std::uint8_t sym = board_sym(board, run);
         if (sym_len1(sym)) {
@@ -441,50 +376,147 @@ inline void decode_two_colors(std::uint32_t hand_packed, int& first, int& second
         if (color != first && color != second) {
             continue;
         }
-        const int remaining = (color == first) ? second : first;
-        int layer = 1;
-        int merge_layer = -1;
-        for (;;) {
-            const int left = run - layer;
-            const int right = run + layer;
-            if (left < 0 || right >= count) {
-                break;
-            }
-            const std::uint8_t left_sym = board_sym(board, left);
-            const std::uint8_t right_sym = board_sym(board, right);
-            if (sym_color(left_sym) != sym_color(right_sym)) {
-                break;
-            }
-            if (sym_len(left_sym) + sym_len(right_sym) < 3) {
-                merge_layer = layer;
-                break;
-            }
-            ++layer;
-        }
-        if (merge_layer < 0) {
+        if (find_merge_layer(board, run) >= 0) {
             continue;
         }
-        Board child;
-        int out = 0;
-        const int prefix_end = run - merge_layer;
-        for (int index = 0; index < prefix_end; ++index) {
-            set_board_sym(child, out, board_sym(board, index));
-            ++out;
+        const int remaining = (color == first) ? second : first;
+        Board child = board;
+        remove_run_cascade(child, run);
+        if (child.count == 0) {
+            return 1;
         }
-        set_board_sym(child, out, make_sym(sym_color(board_sym(board, run - merge_layer)), 2));
-        ++out;
-        for (int index = run + merge_layer + 1; index < count; ++index) {
-            set_board_sym(child, out, board_sym(board, index));
-            ++out;
-        }
-        child.count = out;
         if (can_clear_last(child, remaining)) {
             return 2;
         }
     }
+    return 0;
+}
 
-    // Splitting a pair yields a child whose middle must be parent run middle-1 (split
-    // on the left side) or middle+1 (split on the right side).
+struct MiddlePairAnalysis {
+    bool color_mismatch = false;
+    int bad_length_pairs = 0;
+    int bad_pair_color = -1;
+};
+
+// Scans the symmetric run pairs around the middle run of an odd-length board.
+[[nodiscard]] inline auto analyze_middle_pairs(const Board& board, int middle) -> MiddlePairAnalysis {
+    MiddlePairAnalysis info;
+    for (int offset = 1; offset <= middle; ++offset) {
+        const std::uint8_t left_sym = board_sym(board, middle - offset);
+        const std::uint8_t right_sym = board_sym(board, middle + offset);
+        if (sym_color(left_sym) != sym_color(right_sym)) {
+            info.color_mismatch = true;
+            break;
+        }
+        if (sym_len(left_sym) + sym_len(right_sym) < 3) {
+            ++info.bad_length_pairs;
+            info.bad_pair_color = sym_color(left_sym);
+        }
+    }
+    return info;
+}
+
+// Extending a single run (length 1 -> 2) can only help the middle run itself or the
+// single symmetric pair whose length sum is short of 3. Returns 0, 1 or 2.
+[[nodiscard]] inline auto eval_single_extensions(std::uint8_t middle_sym, const MiddlePairAnalysis& info, int first, int second) -> int {
+    const bool middle_is_pair = !sym_len1(middle_sym);
+    const int middle_color = sym_color(middle_sym);
+    if (middle_is_pair && info.bad_length_pairs == 0 && (middle_color == first || middle_color == second)) {
+        return 1;
+    }
+    if (sym_len1(middle_sym) && first == second && first == middle_color && info.bad_length_pairs == 0) {
+        return 2;
+    }
+    if (middle_is_pair && info.bad_length_pairs == 1) {
+        bool extend_fixes_pair = false;
+        if (first == second) {
+            extend_fixes_pair = (first == middle_color && info.bad_pair_color == first);
+        } else {
+            extend_fixes_pair = (first == middle_color && info.bad_pair_color == second)
+                || (second == middle_color && info.bad_pair_color == first);
+        }
+        if (extend_fixes_pair) {
+            return 2;
+        }
+    }
+    return 0;
+}
+
+[[nodiscard]] inline auto build_merge_child(const Board& board, int run, int merge_layer) -> Board {
+    Board child;
+    int out = 0;
+    const int prefix_end = run - merge_layer;
+    for (int index = 0; index < prefix_end; ++index) {
+        set_board_sym(child, out, board_sym(board, index));
+        ++out;
+    }
+    set_board_sym(child, out, make_sym(sym_color(board_sym(board, run - merge_layer)), 2));
+    ++out;
+    for (int index = run + merge_layer + 1; index < board.count; ++index) {
+        set_board_sym(child, out, board_sym(board, index));
+        ++out;
+    }
+    child.count = out;
+    return child;
+}
+
+// Odd run count: extending a pair removes it, and an odd child only survives when the
+// cascade merges two single runs. Returns 0 or 2.
+[[nodiscard]] inline auto eval_hand2_merge_moves(const Board& board, int first, int second) -> int {
+    const int count = board.count;
+    for (int run = 0; run < count; ++run) {
+        const std::uint8_t sym = board_sym(board, run);
+        if (sym_len1(sym)) {
+            continue;
+        }
+        const int color = sym_color(sym);
+        if (color != first && color != second) {
+            continue;
+        }
+        const int merge_layer = find_merge_layer(board, run);
+        if (merge_layer < 0) {
+            continue;
+        }
+        const int remaining = (color == first) ? second : first;
+        const Board child = build_merge_child(board, run, merge_layer);
+        if (can_clear_last(child, remaining)) {
+            return 2;
+        }
+    }
+    return 0;
+}
+
+[[nodiscard]] inline auto used_color_for_remaining(int first, int second, int remaining) -> int {
+    if (first == second) {
+        return remaining;
+    }
+    return (remaining == first) ? second : first;
+}
+
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): range bounds, used color and child middle are positional at the single call site
+[[nodiscard]] inline auto split_side_clears(const Board& board, int split_begin, int split_end, int used, int child_middle) -> bool {
+    const std::uint8_t other_one = make_sym(used, 1);
+    for (int run = split_begin; run <= split_end; ++run) {
+        const std::uint8_t sym = board_sym(board, run);
+        if (sym_len1(sym)) {
+            continue;
+        }
+        if (sym_color(sym) == used) {
+            continue;
+        }
+        const auto pair_one = static_cast<std::uint8_t>(sym - 1U);
+        if (split_clears(board, run, pair_one, other_one, child_middle)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Splitting a pair yields a child whose middle must be parent run middle-1 (split on
+// the left side) or middle+1 (split on the right side). Returns 0 or 2.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): hand colors and middle index are positional from eval_hand2_fast
+[[nodiscard]] inline auto eval_hand2_split_moves(const Board& board, int first, int second, int middle) -> int {
+    const int count = board.count;
     const int child_middle = middle + 1;
     for (int center_side = 0; center_side < 2; ++center_side) {
         const int center_index = (center_side == 0) ? (middle - 1) : (middle + 1);
@@ -499,33 +531,46 @@ inline void decode_two_colors(std::uint32_t hand_packed, int& first, int& second
         if (remaining != first && remaining != second) {
             continue;
         }
-        int used = 0;
-        if (first == second) {
-            used = remaining;
-        } else if (remaining == first) {
-            used = second;
-        } else {
-            used = first;
-        }
+        const int used = used_color_for_remaining(first, second, remaining);
         const int split_begin = (center_side == 0) ? 0 : (middle + 2);
         const int split_end = (center_side == 0) ? (middle - 2) : (count - 1);
-        for (int run = split_begin; run <= split_end; ++run) {
-            const std::uint8_t sym = board_sym(board, run);
-            if (sym_len1(sym)) {
-                continue;
-            }
-            const int pair_color = sym_color(sym);
-            if (pair_color == used) {
-                continue;
-            }
-            const auto pair_one = static_cast<std::uint8_t>(sym - 1U);
-            const std::uint8_t other_one = make_sym(used, 1);
-            if (split_clears(board, run, pair_one, other_one, child_middle)) {
-                return 2;
-            }
+        if (split_side_clears(board, split_begin, split_end, used, child_middle)) {
+            return 2;
         }
     }
+    return 0;
+}
 
+// Fast structural evaluator for a two-ball hand (answer 1 already ruled out and
+// hand_possible_counts holds).
+[[nodiscard]] auto eval_hand2_fast(const Board& board, std::uint32_t hand_packed) -> int {
+    int first = 0;
+    int second = 0;
+    decode_two_colors(hand_packed, first, second);
+    const int count = board.count;
+
+    if (count % 2 == 0) {
+        const int even_result = eval_hand2_even_moves(board, first, second);
+        return (even_result != 0) ? even_result : impossible;
+    }
+
+    const int middle = count / 2;
+    const std::uint8_t middle_sym = board_sym(board, middle);
+    const MiddlePairAnalysis info = analyze_middle_pairs(board, middle);
+    if (!info.color_mismatch) {
+        const int single_result = eval_single_extensions(middle_sym, info, first, second);
+        if (single_result != 0) {
+            return single_result;
+        }
+    }
+    const int merge_result = eval_hand2_merge_moves(board, first, second);
+    if (merge_result != 0) {
+        return merge_result;
+    }
+    const int split_result = eval_hand2_split_moves(board, first, second, middle);
+    if (split_result != 0) {
+        return split_result;
+    }
     return impossible;
 }
 
@@ -627,6 +672,8 @@ inline void decode_two_colors(std::uint32_t hand_packed, int& first, int& second
     return false;
 }
 
+// Packed run nibbles (4 bit per run): runs 0..15 in low_bits, runs 16..20 in
+// high_bits, so at most 21 runs fit in 84 bits.
 struct Packed {
     std::uint64_t low_bits = 0;
     std::uint64_t high_bits = 0;
@@ -732,9 +779,13 @@ struct Canonizer {
     }
 };
 
+// key40 = packed.high_bits (20 bits: runs 16..20) | meta << 20, where meta is 20 bits:
+// low 5 bits run count (<= 21), next 15 bits hand counts (3 bits per color, 0..5).
+// high_meta packs key40 in bits 0..39 and value+1 in bits 40..46; 0 marks an empty slot
+// (valid states always have a non-empty board, hence a non-zero run count).
 struct MemoEntry {
     std::uint64_t low_bits = 0;
-    std::uint64_t high_meta = 0;  // low 20 bits: packed.high_bits; bits 20..39: meta; bits 40..: value+1
+    std::uint64_t high_meta = 0;
 };
 
 struct FlatMemo {
@@ -857,6 +908,7 @@ public:
                 << (hand_bits_per_color * static_cast<unsigned>(color));
         }
 
+        // Initial board has <= 16 balls (fits the shared max_run_slots scratch buffer).
         std::array<unsigned char, max_run_slots> cells{};
         int length = 0;
         for (const char ball : board_text) {
