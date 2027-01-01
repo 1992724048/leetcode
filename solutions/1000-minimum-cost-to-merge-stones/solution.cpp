@@ -1,51 +1,116 @@
 #include <algorithm>
-#include <cstddef>
+#include <array>
 #include <limits>
 #include <vector>
 
+// NOLINTBEGIN(cppcoreguidelines-pro-bounds-constant-array-index): fixed-size DP tables indexed by validated interval bounds
+namespace {
+
+constexpr int max_stone_count = 30;
+
+auto merge_two_at_a_time(const std::array<int, max_stone_count + 1>& prefix, const int stone_count) -> int {
+    std::array<std::array<int, max_stone_count>, max_stone_count> cost;
+    std::array<std::array<int, max_stone_count>, max_stone_count> split_hint;
+    for (int index = 0; index < stone_count; ++index) {
+        cost[index][index] = 0;
+        split_hint[index][index] = index;
+    }
+
+    for (int length = 2; length <= stone_count; ++length) {
+        for (int left = 0; left + length <= stone_count; ++left) {
+            const int right = left + length - 1;
+            const int first_split = split_hint[left][right - 1];
+            const int last_split = std::min(right - 1, split_hint[left + 1][right]);
+            int best_cost = cost[left][first_split] + cost[first_split + 1][right];
+            int best_split = first_split;
+            for (int split = first_split + 1; split <= last_split; ++split) {
+                const int candidate = cost[left][split] + cost[split + 1][right];
+                if (candidate <= best_cost) {
+                    best_cost = candidate;
+                    best_split = split;
+                }
+            }
+            cost[left][right] = best_cost + prefix[right + 1] - prefix[left];
+            split_hint[left][right] = best_split;
+        }
+    }
+
+    return cost[0][stone_count - 1];
+}
+
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): internal helper called from a single site in (stone_count, step) order
+auto merge_with_step(const std::array<int, max_stone_count + 1>& prefix, const int stone_count, const int step) -> int {
+    std::array<std::array<int, max_stone_count>, max_stone_count> cost;
+    for (int index = 0; index < stone_count; ++index) {
+        cost[index][index] = 0;
+    }
+
+    const int column_increment = step * max_stone_count;
+    for (int left = stone_count - 2; left >= 0; --left) {
+        int distance = 0;
+        const int* const left_row = cost[left].data();
+        for (int right = left + 1; right < stone_count; ++right) {
+            int best = cost[left + 1][right];
+            if (left + step < right) {
+                const int* row_entry = left_row + left + step;
+                const int* column_entry = &cost[left + step + 1][right];
+                for (int split = left + step; split < right; split += step) {
+                    best = std::min(best, *row_entry + *column_entry);
+                    row_entry += step;
+                    column_entry += column_increment;
+                }
+            }
+            ++distance;
+            if (distance == step) {
+                best += prefix[right + 1] - prefix[left];
+                distance = 0;
+            }
+            cost[left][right] = best;
+        }
+    }
+
+    return cost[0][stone_count - 1];
+}
+
+}  // namespace
+
 class Solution {
 public:
-    auto mergeStones(std::vector<int>& stones, int k) -> int {  // NOLINT(readability-convert-member-functions-to-static,readability-identifier-length): LeetCode template requires a non-static member function and fixes the parameter name
-        const std::size_t stone_count = stones.size();
-        const auto group_size = static_cast<std::size_t>(k);
-        if (group_size > 1 && (stone_count - 1) % (group_size - 1) != 0) {
+    auto mergeStones(std::vector<int>& stones, int k) -> int {  // NOLINT(readability-convert-member-functions-to-static,readability-identifier-length): LeetCode template requires a non-static member function and fixes the parameter names
+        const int stone_count = static_cast<int>(stones.size());
+        if (stone_count <= 1) {
+            return 0;
+        }
+
+        const int step = k - 1;
+        if (step < 1 || (stone_count - 1) % step != 0) {
             return -1;
         }
 
-        std::vector<int> prefix(stone_count + 1, 0);
-        for (std::size_t index = 0; index < stone_count; ++index) {
+        std::array<int, max_stone_count + 1> prefix;
+        prefix[0] = 0;
+        for (int index = 0; index < stone_count; ++index) {
             prefix[index + 1] = prefix[index] + stones[index];
         }
 
-        const int unreachable_cost = std::numeric_limits<int>::max() / 2;
-        std::vector<std::vector<std::vector<int>>> cost(
-            stone_count,
-            std::vector<std::vector<int>>(stone_count, std::vector<int>(group_size + 1, unreachable_cost)));
-        for (std::size_t index = 0; index < stone_count; ++index) {
-            cost[index][index][1] = 0;
+        const int total_cost = prefix[stone_count];
+        const int merge_count = (stone_count - 1) / step;
+        if (merge_count == 1) {
+            return total_cost;
         }
-
-        for (std::size_t length = 2; length <= stone_count; ++length) {
-            for (std::size_t left = 0; left + length <= stone_count; ++left) {
-                const std::size_t right = left + length - 1;
-                const std::size_t max_groups = std::min(group_size, length);
-                for (std::size_t groups = 2; groups <= max_groups; ++groups) {
-                    for (std::size_t split = left; split < right; ++split) {
-                        const int left_cost = cost[left][split][1];
-                        const int right_cost = cost[split + 1][right][groups - 1];
-                        if (left_cost == unreachable_cost || right_cost == unreachable_cost) {
-                            continue;
-                        }
-                        cost[left][right][groups] = std::min(cost[left][right][groups], left_cost + right_cost);
-                    }
-                }
-
-                if (cost[left][right][group_size] != unreachable_cost) {
-                    cost[left][right][1] = cost[left][right][group_size] + prefix[right + 1] - prefix[left];
-                }
+        if (merge_count == 2) {
+            int best_window = std::numeric_limits<int>::max();
+            for (int left = 0; left + k <= stone_count; ++left) {
+                best_window = std::min(best_window, prefix[left + k] - prefix[left]);
             }
+            return total_cost + best_window;
+        }
+        if (k == 2) {
+            return merge_two_at_a_time(prefix, stone_count);
         }
 
-        return cost[0][stone_count - 1][1];
+        return merge_with_step(prefix, stone_count, step);
     }
 };
+
+// NOLINTEND(cppcoreguidelines-pro-bounds-constant-array-index)
